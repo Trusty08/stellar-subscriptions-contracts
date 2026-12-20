@@ -372,8 +372,9 @@ Emitted when a merchant updates the description of an existing plan.
 | topic 2 | merchant | `Address` | merchant's Stellar address |
 | data 0 | description | `Option<String>` | new description (0–256 bytes), `null` if cleared |
 
-**When emitted:** at the end of a successful `set_plan_description()` call,
-after the plan is updated in storage.
+**When emitted:** at the end of a successful `update_plan_description()`
+call (or its deprecated alias, `set_plan_description()`), after the plan is
+updated in storage.
 
 **Decoded example (Testnet, Plan 1):**
 

@@ -48,7 +48,7 @@ counter only — it is not decremented on cancellation or expiry.
 | `deactivate_plan(merchant, plan_id)` | **the plan's merchant** | Stops new subscriptions; reversible via `reactivate_plan`. |
 | `reactivate_plan(merchant, plan_id)` | **the plan's merchant** | Re-enables a deactivated plan, keeping its ID. |
 | `create_plan(merchant, name, token, amount_per_period, interval_ledgers, default_cap, description) -> u64` | **merchant** | Active immediately. `description` is `Option<String>`; if `Some`, it must be 1..=`MAX_DESCRIPTION_LEN` bytes. Counted in the registry if linked. |
-| `set_plan_description(merchant, plan_id, description)` | **the plan's merchant** | Replaces the description (`None` clears it). Emits `plan_description_updated`. Same byte limit as `create_plan`. |
+| `update_plan_description(merchant, plan_id, description)` | **the plan's merchant** | Replaces the description (`None` clears it). Emits `plan_description_updated`. Same byte limit as `create_plan`. `set_plan_description` is a deprecated alias of this. |
 | `deactivate_plan(merchant, plan_id)` | **the plan's merchant** | Irreversible. |
 | `get_plan(plan_id) -> Plan` | none | |
 | `get_plan_subscriber_count(plan_id) -> u64` | none | Returns `Plan.subscriber_count`; 0 for unknown plans. |
