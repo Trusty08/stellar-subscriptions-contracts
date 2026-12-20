@@ -6,6 +6,18 @@
 
 use soroban_sdk::{contractevent, Address};
 
+/// The admin linked the subscription and plan contracts allowed to write.
+/// Emitted once, by `set_writers`, with both linked addresses.
+#[allow(missing_docs)]
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WritersSet {
+    #[topic]
+    pub subscription_contract: Address,
+    #[topic]
+    pub plan_contract: Address,
+}
+
 /// A subscription was indexed for the first time. Starts Active.
 #[allow(missing_docs)]
 #[contractevent]

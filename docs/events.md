@@ -312,6 +312,44 @@ shared across all of a subscriber's active subscriptions in that token.
 
 ---
 
+### `plan_contract_linked`
+
+Emitted when the admin links the plan contract that plan ids are checked
+against. Linking is one-time and only allowed before the first subscription,
+so an indexer that sees this event knows exactly which plan contract the
+subscription contract trusts.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"plan_contract_linked"` |
+| topic 1 | admin | `Address` | admin who performed the link |
+| topic 2 | plan_contract | `Address` | the linked plan contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_plan_contract()` call. A
+rejected link emits nothing.
+
+---
+
+### `registry_linked` (subscription contract)
+
+Emitted when the admin links the registry that lifecycle changes are reported
+to. One-time, before the first subscription.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"registry_linked"` |
+| topic 1 | admin | `Address` | admin who performed the link |
+| topic 2 | registry | `Address` | the linked registry contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_registry()` call. A rejected
+link emits nothing.
+
+---
+
 ## Plan contract
 
 Source: `contracts/plan/src/lib.rs`
@@ -461,12 +499,47 @@ No data fields.
 
 ---
 
+### `registry_linked` (plan contract)
+
+Emitted when the admin links the registry that every new plan is counted in.
+Linking is one-time and only allowed before the first plan.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"registry_linked"` |
+| topic 1 | admin | `Address` | admin who performed the link |
+| topic 2 | registry | `Address` | the linked registry contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_registry()` call. A rejected
+link emits nothing.
+
+---
+
 ## Registry contract
 
 Source: `contracts/registry/src/events.rs`
 
 The registry emits one event per successful index write. A rejected call emits
 nothing. Indexers can follow these instead of polling `get_stats`.
+
+### `writers_set`
+
+Emitted when the admin links the subscription and plan contracts allowed to
+write to the registry. Linking is one-time, so this event records exactly
+which contracts the registry trusted from that point on.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"writers_set"` |
+| topic 1 | subscription_contract | `Address` | the linked subscription contract address |
+| topic 2 | plan_contract | `Address` | the linked plan contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_writers()` call. A rejected
+link emits nothing.
 
 ### `subscription_registered`
 

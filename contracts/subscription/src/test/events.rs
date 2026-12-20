@@ -1,5 +1,7 @@
 //! subscribe, charge, cancel, pause and resume each emit exactly one event.
 //! Token events (approve, transfer) are filtered out by contract address.
+//! Admin links (`set_plan_contract`, `set_registry`) emit one event each, so
+//! the one-time linking of the contracts is auditable off-chain.
 
 use soroban_sdk::{
     testutils::{Address as _, Events as _},
@@ -9,7 +11,10 @@ use soroban_sdk::{
 
 use super::setup::{expect_err, Setup, AMOUNT, CAP, INTERVAL};
 use crate::{
-    events::{AllowanceRefreshed, Cancelled, Charged, Paused, Resumed, Subscribed},
+    events::{
+        AllowanceRefreshed, Cancelled, Charged, Paused, PlanContractLinked, RegistryLinked,
+        Resumed, Subscribed,
+    },
     Error,
 };
 
@@ -19,6 +24,58 @@ fn assert_only_event<E: Event>(s: &Setup, expected: E) {
         s.env.events().all().filter_by_contract(&s.client.address),
         [expected.to_xdr(&s.env, &s.client.address)]
     );
+}
+
+#[test]
+fn set_plan_contract_emits_plan_contract_linked_with_the_linked_address() {
+    let s = Setup::new();
+    let plan_contract = Address::generate(&s.env);
+    s.client.set_plan_contract(&s.admin, &plan_contract);
+    assert_only_event(
+        &s,
+        PlanContractLinked {
+            admin: s.admin.clone(),
+            plan_contract: plan_contract.clone(),
+        },
+    );
+    assert_eq!(s.client.get_plan_contract(), Some(plan_contract));
+}
+
+#[test]
+fn set_registry_emits_registry_linked_with_the_linked_address() {
+    let s = Setup::new();
+    let registry = Address::generate(&s.env);
+    s.client.set_registry(&s.admin, &registry);
+    assert_only_event(
+        &s,
+        RegistryLinked {
+            admin: s.admin.clone(),
+            registry: registry.clone(),
+        },
+    );
+    assert_eq!(s.client.get_registry(), Some(registry));
+}
+
+#[test]
+fn rejected_links_emit_nothing() {
+    let s = Setup::new();
+    s.subscribe();
+    let other = Address::generate(&s.env);
+    expect_err(
+        s.client.try_set_plan_contract(&s.admin, &other),
+        Error::AlreadyConfigured,
+    );
+    expect_err(
+        s.client.try_set_registry(&s.admin, &other),
+        Error::AlreadyConfigured,
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .is_empty());
 }
 
 #[test]

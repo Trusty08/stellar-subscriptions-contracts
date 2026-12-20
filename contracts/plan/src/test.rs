@@ -8,8 +8,9 @@ use soroban_sdk::{
 };
 
 use crate::{
-    Error, Plan, PlanContract, PlanContractClient, PlanCreated, PlanDeactivated, PlanReactivated,
-    PlanDescriptionUpdated, MAX_DESCRIPTION_LEN, MAX_NAME_LEN, MAX_PAGE_SIZE,
+    Error, Plan, PlanContract, PlanContractClient, PlanCreated, PlanDeactivated,
+    PlanDescriptionUpdated, PlanReactivated, RegistryLinked, MAX_DESCRIPTION_LEN, MAX_NAME_LEN,
+    MAX_PAGE_SIZE,
 };
 
 const AMOUNT: i128 = 500;
@@ -536,6 +537,35 @@ fn plan_created_event_records_the_creation_ledger() {
         s.env.events().all().filter_by_contract(&s.client.address),
         [expected.to_xdr(&s.env, &s.client.address)]
     );
+}
+
+#[test]
+fn set_registry_emits_registry_linked_with_the_linked_address() {
+    let s = Setup::new();
+    let registry = Address::generate(&s.env);
+    s.client.set_registry(&s.admin, &registry);
+    let expected = RegistryLinked {
+        admin: s.admin.clone(),
+        registry: registry.clone(),
+    };
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.client.address),
+        [expected.to_xdr(&s.env, &s.client.address)]
+    );
+    assert_eq!(s.client.get_registry(), Some(registry));
+}
+
+#[test]
+fn a_rejected_set_registry_emits_no_event() {
+    let s = Setup::new();
+    let registry = Address::generate(&s.env);
+    s.client.set_registry(&s.admin, &registry);
+    expect_err(
+        s.client
+            .try_set_registry(&s.admin, &Address::generate(&s.env)),
+        Error::AlreadyConfigured,
+    );
+    assert!(s.env.events().all().filter_by_contract(&s.client.address) == std::vec::Vec::new());
 }
 
 #[test]

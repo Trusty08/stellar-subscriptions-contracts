@@ -116,6 +116,21 @@ pub struct PlanDescriptionUpdated {
     pub description: Option<String>,
 }
 
+/// The admin linked the registry this contract counts every new plan in.
+/// Emitted once, by `set_registry`, with the linked registry's address.
+// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
+#[allow(missing_docs)]
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegistryLinked {
+    /// Admin who performed the link.
+    #[topic]
+    pub admin: Address,
+    /// The registry that was linked.
+    #[topic]
+    pub registry: Address,
+}
+
 /// The plan contract's entry point.
 // `contract` generates an undocumentable registration shim from this struct.
 #[allow(missing_docs)]
@@ -148,6 +163,7 @@ impl PlanContract {
         }
         storage::write_registry(&env, &registry);
         storage::bump_instance(&env);
+        RegistryLinked { admin, registry }.publish(&env);
         Ok(())
     }
 

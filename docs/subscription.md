@@ -263,8 +263,9 @@ succeeds and reports the outcome in the event's `registry_updated` flag.
 
 | Event | Topics | Data |
 |---|---|---|
+| `plan_contract_linked` | admin, plan_contract | — |
+| `registry_linked` | admin, registry | — |
 | `subscribed` | subscription_id, subscriber, merchant | token, amount_per_period, interval_ledgers, total_cap, plan_id, trial_ledgers, expires_at |
-| `subscribed` | subscription_id, subscriber, merchant | token, amount_per_period, interval_ledgers, total_cap, plan_id, expires_at |
 | `charged` | subscription_id, merchant | token, amount, total_charged, next_charge_ledger, exhausted |
 | `cancelled` | subscription_id, subscriber | total_charged, unused_cap, allowance_updated, registry_updated |
 | `paused` | subscription_id, subscriber | ledger |

@@ -4,7 +4,29 @@
 //! Each event's first topic is its snake_case name (`subscribed`, `charged`,
 //! ...), followed by the subscription id and the party that acted.
 
-use soroban_sdk::{contractevent, Address};
+use soroban_sdk::{contractevent, Address, String};
+
+/// The admin linked the plan contract that plan ids are checked against.
+/// Emitted once, by `set_plan_contract`, with the linked contract's address.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanContractLinked {
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub plan_contract: Address,
+}
+
+/// The admin linked the registry lifecycle changes are reported to.
+/// Emitted once, by `set_registry`, with the linked registry's address.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegistryLinked {
+    #[topic]
+    pub admin: Address,
+    #[topic]
+    pub registry: Address,
+}
 
 /// A subscriber granted a new authorization.
 #[contractevent]
@@ -144,4 +166,3 @@ pub struct PlanDescriptionUpdated {
     pub merchant: Address,
     pub description: Option<String>,
 }
-

@@ -66,6 +66,7 @@ Each successful write emits exactly one event. A rejected call emits nothing.
 
 | Event | Emitted by | Data |
 |---|---|---|
+| `writers_set` | `set_writers` | topics: `subscription_contract`, `plan_contract` |
 | `subscription_registered` | `register_subscription` | topics: `subscription_id`, `subscriber`, `merchant` |
 | `subscription_updated` | `update_subscription` | topic: `subscription_id`; data: `total_charged`, `status` (new values) |
 

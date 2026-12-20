@@ -23,7 +23,7 @@ pub const VERSION: u32 = 1;
 pub const MAX_PAGE_SIZE: u32 = 100;
 
 pub use errors::Error;
-pub use events::{SubscriptionRegistered, SubscriptionUpdated};
+pub use events::{SubscriptionRegistered, SubscriptionUpdated, WritersSet};
 pub use types::{
     MerchantStats, RegistryStats, SubscriptionRecord, Writers, STATUS_ACTIVE, STATUS_CANCELLED,
     STATUS_EXHAUSTED, STATUS_MERCHANT_ENDED, STATUS_PAUSED,
@@ -74,11 +74,16 @@ impl RegistryContract {
         storage::write_writers(
             &env,
             &Writers {
-                subscription_contract,
-                plan_contract,
+                subscription_contract: subscription_contract.clone(),
+                plan_contract: plan_contract.clone(),
             },
         );
         storage::bump_instance(&env);
+        WritersSet {
+            subscription_contract,
+            plan_contract,
+        }
+        .publish(&env);
         Ok(())
     }
 
