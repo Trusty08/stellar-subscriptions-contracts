@@ -261,13 +261,17 @@ impl RegistryContract {
     ///
     /// Returns up to `limit` records starting at position `start` in that
     /// merchant's list. A merchant with no subscriptions, or a `start` past
-    /// the end, yields an empty list.
+    /// the end, yields an empty list. `limit` must be between 1 and
+    /// [`MAX_PAGE_SIZE`]; otherwise the call fails with `PageSizeTooLarge`.
     pub fn get_sub_records_by_merchant(
         env: Env,
         merchant: Address,
         start: u32,
         limit: u32,
     ) -> Result<Vec<SubscriptionRecord>, Error> {
+        if limit == 0 || limit > MAX_PAGE_SIZE {
+            return Err(Error::PageSizeTooLarge);
+        }
         let ids = storage::read_merchant_ids(&env, &merchant);
         let end = start.saturating_add(limit).min(ids.len());
         let mut out = Vec::new(&env);
