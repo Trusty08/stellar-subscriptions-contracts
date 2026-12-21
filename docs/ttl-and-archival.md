@@ -138,12 +138,20 @@ archives and `get_all_subscriptions` returns an empty result. The next
 registration then starts a new vec, so the earlier history is missing from the
 registry's view until it is restored.
 
-Mitigation: `keep_alive()` on the registry extends the TTL of
-`AllSubscriptions` and the instance storage. It is permissionless and changes
-no data. Call it at least every 20 days, for example from a scheduled job. The
-test `history_survives_a_quiet_period_when_kept_alive` in
+Mitigation: `keep_alive()` on the registry extends the TTL of the instance
+entry, the aggregate `Stats` counters, every `ByStatus` index and the
+`AllSubscriptions` history. It is permissionless and changes no data. Call it
+at least every 20 days, for example from a scheduled job. The test
+`history_survives_a_quiet_period_when_kept_alive` in
 `contracts/registry/src/test.rs` covers a 60-day quiet period with that
-cadence.
+cadence, and the `keep_alive_extends_*` tests pin each covered key.
+
+`keep_alive()` deliberately does **not** cover the per-subscription `Record`
+entries, the per-merchant `MerchantStats` counters and `ByMerchant` indexes,
+or the `Plan` marks: each of those has one storage key per record, so a single
+entry point could not enumerate them within a transaction budget. They are
+extended by the writes and reads that touch them; a registry that goes quiet
+for 30 days can still archive those entries individually.
 
 ## Restoring an archived entry
 

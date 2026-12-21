@@ -1,0 +1,11 @@
+# Clippy configuration for the contracts.
+#
+# The workspace denies `unwrap`, `expect` and `panic` in contract code so a
+# host trap can never be introduced into a deployed entry point (issue #83).
+# Tests and benches assert on purpose and are allowed to unwrap: a panicking
+# test is the failure signal. Bench targets are not covered by the test
+# exemption, so `contracts/subscription/benches/subscription.rs` carries its
+# own file-level `#![allow(clippy::unwrap_used)]`.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

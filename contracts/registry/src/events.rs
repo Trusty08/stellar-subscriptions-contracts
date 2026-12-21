@@ -17,6 +17,9 @@ pub struct SubscriptionRegistered {
     pub subscriber: Address,
     #[topic]
     pub merchant: Address,
+    /// The token the subscription is charged in, so indexers learn it from
+    /// the event instead of reading the record (issue #399).
+    pub token: Address,
 }
 
 /// A subscription's indexed total and status changed.

@@ -2,7 +2,8 @@
 
 use soroban_sdk::{testutils::Address as _, Address};
 
-use super::setup::Setup;
+use super::setup::{expect_err, Setup};
+use crate::Error;
 
 #[test]
 fn merchant_pages_are_contiguous_and_capped_at_the_limit() {
@@ -27,9 +28,12 @@ fn merchant_pages_are_contiguous_and_capped_at_the_limit() {
     assert_eq!(second.get(1).unwrap().id, last.get(0).unwrap().id);
     assert_eq!(last.get(0).unwrap().id, full.get(4).unwrap().id);
 
-    // A huge limit is capped, and here that still returns all five.
-    let capped = s.client.get_by_merchant_page(&s.merchant, &0, &u32::MAX);
-    assert_eq!(capped.len(), 5);
+    // A limit above MAX_PAGE_SIZE is rejected, not silently truncated.
+    expect_err(
+        s.client
+            .try_get_by_merchant_page(&s.merchant, &0, &(crate::MAX_PAGE_SIZE + 1)),
+        Error::PageTooLarge,
+    );
 }
 
 #[test]
@@ -42,14 +46,15 @@ fn merchant_page_limit_boundary_is_enforced() {
     // A limit exactly at the maximum is accepted.
     let at_max = s
         .client
-        .get_by_merchant_page(&s.merchant, &0, &MAX_PAGE_SIZE);
+        .get_by_merchant_page(&s.merchant, &0, &crate::MAX_PAGE_SIZE);
     assert_eq!(at_max.len(), 5);
 
-    // A limit one past the maximum is capped to MAX_PAGE_SIZE.
-    let over_max = s
-        .client
-        .get_by_merchant_page(&s.merchant, &0, &(MAX_PAGE_SIZE + 1));
-    assert_eq!(over_max.len(), 5);
+    // A limit one past the maximum is rejected with PageTooLarge.
+    expect_err(
+        s.client
+            .try_get_by_merchant_page(&s.merchant, &0, &(crate::MAX_PAGE_SIZE + 1)),
+        Error::PageTooLarge,
+    );
 }
 
 #[test]

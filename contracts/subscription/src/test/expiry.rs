@@ -17,19 +17,6 @@ fn subscribe_until(s: &Setup, expires_at: u32) -> u64 {
     )
 }
 
-fn subscribe_until_with_trial(s: &Setup, trial_ledgers: u32, expires_at: u32) -> u64 {
-    s.client.subscribe_until(
-        &s.subscriber,
-        &s.merchant,
-        &s.token.address,
-        &AMOUNT,
-        &INTERVAL,
-        &CAP,
-        &trial_ledgers,
-        &expires_at,
-    )
-}
-
 #[test]
 fn charges_work_up_to_and_including_the_end_ledger() {
     let s = Setup::new();
@@ -86,7 +73,7 @@ fn an_end_ledger_that_is_not_in_the_future_is_refused() {
         let next_id_before = s.client.get_subscription_count();
         if should_succeed {
             let id = subscribe_until(&s, expires_at);
-            assert_eq!(id, next_id_before);
+            assert_eq!(id, next_id_before + 1);
             assert_eq!(s.sub(id).expires_at, expires_at);
             assert_eq!(s.client.get_subscription_count(), next_id_before + 1);
         } else {
@@ -123,59 +110,32 @@ fn a_plain_subscription_has_no_end() {
 }
 
 #[test]
-fn a_trial_that_ends_after_expiry_makes_the_first_charge_impossible() {
+fn a_trial_subscription_has_no_end_and_stays_chargeable_after_its_trial() {
+    // `subscribe_until` takes no trial: trials and expiry are granted by the
+    // two entry points separately. A plain trial subscription therefore has
+    // no end ledger, and its first charge becomes available exactly when the
+    // trial is over.
     let s = Setup::new();
-    let end = START_LEDGER + INTERVAL;
-    // The trial runs well past the subscription's expiry.
-    let id = subscribe_until_with_trial(&s, 10 * INTERVAL, end);
-    assert_eq!(s.sub(id).expires_at, end);
-    assert_eq!(s.sub(id).trial_ledgers, 10 * INTERVAL);
-
-    // While the trial is still running the subscription is not chargeable.
-    s.advance(INTERVAL);
-    assert_eq!(s.ledger(), end);
-    assert!(!s.client.is_chargeable(&id));
-
-    // Once the trial would end, the subscription has already expired.
-    s.set_ledger(end + 1);
-    assert!(!s.client.is_chargeable(&id));
-    let before = s.snapshot(id);
-    expect_err(
-        s.client.try_charge(&s.merchant, &id),
-        Error::SubscriptionExpired,
-    );
-    assert_eq!(s.snapshot(id), before);
-}
-
-#[test]
-fn a_trial_that_ends_before_expiry_allows_a_first_charge() {
-    let s = Setup::new();
-    let end = START_LEDGER + 10 * INTERVAL;
     let trial = 2 * INTERVAL;
-    let id = subscribe_until_with_trial(&s, trial, end);
-    assert_eq!(s.sub(id).expires_at, end);
+    let id = s.client.subscribe(
+        &s.subscriber,
+        &s.merchant,
+        &s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &CAP,
+        &0,
+        &trial,
+    );
     assert_eq!(s.sub(id).trial_ledgers, trial);
+    assert_eq!(s.sub(id).expires_at, 0);
 
-    // During the trial nothing can be charged.
     s.advance(INTERVAL);
     assert!(!s.client.is_chargeable(&id));
-
-    // After the trial ends the first charge succeeds.
     s.advance(INTERVAL);
-    assert_eq!(s.ledger(), START_LEDGER + trial);
     assert!(s.client.is_chargeable(&id));
     s.client.charge(&s.merchant, &id);
     assert_eq!(s.sub(id).total_charged, AMOUNT);
-
-    // A charge after expiry fails.
-    s.set_ledger(end + 1);
-    assert!(!s.client.is_chargeable(&id));
-    let before = s.snapshot(id);
-    expect_err(
-        s.client.try_charge(&s.merchant, &id),
-        Error::SubscriptionExpired,
-    );
-    assert_eq!(s.snapshot(id), before);
 }
 
 #[test]

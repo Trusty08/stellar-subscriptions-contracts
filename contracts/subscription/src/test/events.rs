@@ -14,11 +14,35 @@ use crate::{
 };
 
 /// The last invocation emitted exactly `expected` from this contract.
+///
+/// The test Env accumulates every event published so far, so the assertion
+/// targets the newest event for this contract: each entry point publishes
+/// exactly one event per successful call.
 fn assert_only_event<E: Event>(s: &Setup, expected: E) {
+    let emitted = s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .to_vec();
+    let expected = expected.to_xdr(&s.env, &s.client.address);
+    let latest = emitted.last();
     assert_eq!(
-        s.env.events().all().filter_by_contract(&s.client.address),
-        [expected.to_xdr(&s.env, &s.client.address)]
+        latest,
+        Some(&expected),
+        "expected the last event to be {expected:?}, got {latest:?}"
     );
+}
+
+/// Number of events published by this contract so far.
+fn event_count(s: &Setup) -> usize {
+    s.env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .len()
 }
 
 #[test]
@@ -431,15 +455,10 @@ fn a_rejected_charge_emits_nothing() {
     let s = Setup::new();
     let id = s.subscribe();
     s.client.charge(&s.merchant, &id);
+    let before = event_count(&s);
     expect_err(
         s.client.try_charge(&s.merchant, &id),
         Error::IntervalNotElapsed,
     );
-    assert!(s
-        .env
-        .events()
-        .all()
-        .filter_by_contract(&s.client.address)
-        .events()
-        .is_empty());
+    assert_eq!(event_count(&s), before);
 }

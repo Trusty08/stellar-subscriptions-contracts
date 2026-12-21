@@ -153,8 +153,9 @@ impl SubscriptionContract {
     ///
     /// A non-zero `plan_id` must name an active plan whose merchant, token,
     /// amount and interval match exactly; 0 creates an ad-hoc subscription.
-    /// The first charge is available immediately. Also approves this contract
-    /// to spend the subscriber's outstanding cap in `token`.
+    /// With `trial_ledgers == 0` the first charge is available immediately;
+    /// otherwise it is delayed by exactly the trial. Also approves this
+    /// contract to spend the subscriber's outstanding cap in `token`.
     ///
     /// Fails with [`Error::TooManySubscriptions`] when the subscriber already
     /// holds [`MAX_OPEN_SUBSCRIPTIONS_PER_TOKEN`] open subscriptions in
@@ -378,15 +379,12 @@ impl SubscriptionContract {
             SubStatus::MerchantEnded => return Err(Error::SubscriptionMerchantEnded),
         }
 
-        // EXPIRY. Checked before the interval so an expired subscription
-        // reports `SubscriptionExpired` even when a trial pushed
-        // `next_charge_ledger` past `expires_at`, making the first charge
-        // impossible. `expires_at == 0` means no expiry.
+        // AUTHORIZATION: only the subscription's merchant may pull a charge.
         if sub.merchant != merchant {
             return Err(Error::NotMerchant);
         }
 
-        // EXPIRY.
+        // EXPIRY. `expires_at == 0` means no expiry.
         let now = env.ledger().sequence();
         if sub.expires_at != 0 && now > sub.expires_at {
             return Err(Error::SubscriptionExpired);
@@ -647,7 +645,11 @@ impl SubscriptionContract {
     /// Subscriber lowers a subscription's total cap. Only decreases are
     /// allowed (`CapNotLowered` otherwise) and never below `total_charged`
     /// (`InvalidCap`). Fails on a final subscription. Re-syncs the token
-    /// allowance to the new outstanding cap and reports to the registry.
+    /// allowance to the new outstanding cap.
+    ///
+    /// Nothing indexed by the registry changes — the total charged and the
+    /// status are untouched — so no registry report is made: the registry
+    /// refuses reports that change nothing (issue #400).
     pub fn lower_cap(
         env: Env,
         subscriber: Address,
@@ -671,7 +673,6 @@ impl SubscriptionContract {
         sub.total_cap = new_cap;
         storage::write_sub(&env, &sub);
         allowance::sync(&env, &subscriber, &sub.token)?;
-        Self::report(&env, &sub)?;
         storage::bump_instance(&env);
         CapLowered {
             subscription_id,
@@ -1104,87 +1105,6 @@ impl SubscriptionContract {
         Ok(())
     }
 
-    fn require_admin(env: &Env, admin: &Address) -> Result<(), Error> {
-        let stored = storage::read_admin(env)?;
-        admin.require_auth();
-        if stored != *admin {
-            return Err(Error::Unauthorized);
-        }
-        Ok(())
-    }
-
-    /// Require the subscriber's signature and that they own the
-    /// subscription.
-    fn load_for_subscriber(
-        env: &Env,
-        subscriber: &Address,
-        subscription_id: u64,
-    ) -> Result<Subscription, Error> {
-        subscriber.require_auth();
-        let sub = storage::read_sub(env, subscription_id)?;
-        if sub.subscriber != *subscriber {
-            return Err(Error::NotSubscriber);
-        }
-        Ok(sub)
-    }
-
-    /// A subscription to a plan must be for exactly that plan's terms, and
-    /// the plan must still be accepting subscribers.
-    fn check_plan(
-        env: &Env,
-        plan_id: u64,
-        merchant: &Address,
-        token: &Address,
-        amount_per_period: i128,
-        interval_ledgers: u32,
-    ) -> Result<(), Error> {
-        let plan_contract = storage::read_plan_contract(env).ok_or(Error::PlanContractNotSet)?;
-        let plan = match PlanClient::new(env, &plan_contract).try_get_plan(&plan_id) {
-            Ok(Ok(plan)) => plan,
-            _ => return Err(Error::PlanNotFound),
-        };
-        if !plan.active {
-            return Err(Error::PlanInactive);
-        }
-        if plan.merchant != *merchant
-            || plan.token != *token
-            || plan.amount_per_period != amount_per_period
-            || plan.interval_ledgers != interval_ledgers
-        {
-            return Err(Error::PlanMismatch);
-        }
-        Ok(())
-    }
-
-    /// Mirror a subscription's total and status into the linked registry.
-    /// A no-op when no registry is linked.
-    fn report(env: &Env, sub: &Subscription) -> Result<(), Error> {
-        let Some(registry) = storage::read_registry(env) else {
-            return Ok(());
-        };
-        let updated = RegistryClient::new(env, &registry).try_update_subscription(
-            &sub.id,
-            &sub.total_charged,
-            &(sub.status as u32),
-        );
-        if !matches!(updated, Ok(Ok(()))) {
-            return Err(Error::RegistryUpdateFailed);
-        }
-        Ok(())
-    }
-
-    fn load_indexed(env: &Env, key: &DataKey) -> Result<Vec<Subscription>, Error> {
-        let ids = storage::read_index(env, key);
-        if ids.len() > MAX_LIST_SIZE {
-            return Err(Error::ListTooLarge);
-        }
-        let mut out = Vec::new(env);
-        for id in ids.iter() {
-            out.push_back(storage::read_sub(env, id)?);
-        }
-        Ok(out)
-    }
-
     /// Drop `sub.id` from its plan index, if it has one. Best-effort: the
     /// status write already enforces REVOCATION, so a stale index entry can
     /// never allow a charge.
@@ -1192,31 +1112,6 @@ impl SubscriptionContract {
         if sub.plan_id != 0 {
             storage::remove_index_value(env, &DataKey::ByPlan(sub.plan_id), sub.id);
         }
-    }
-
-    /// Paginated variant of `load_indexed`. A `limit` of 0 returns an empty
-    /// vector, consistently across every paginated view. A `limit` above
-    /// [`MAX_PAGE_SIZE`] fails with `PageTooLarge`.
-    fn load_indexed_page(
-        env: &Env,
-        key: &DataKey,
-        offset: u32,
-        limit: u32,
-    ) -> Result<Vec<Subscription>, Error> {
-        if limit > MAX_PAGE_SIZE {
-            return Err(Error::PageTooLarge);
-        }
-        let mut out = Vec::new(env);
-        let ids = storage::read_index(env, key);
-        let len = ids.len();
-        if offset >= len || limit == 0 {
-            return Ok(out);
-        }
-        let end = offset.saturating_add(limit).min(len);
-        for i in offset..end {
-            out.push_back(storage::read_sub(env, ids.get_unchecked(i))?);
-        }
-        Ok(out)
     }
 }
 

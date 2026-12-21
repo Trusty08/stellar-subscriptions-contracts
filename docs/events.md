@@ -479,6 +479,7 @@ time. It starts Active.
 | topic 1 | subscription_id | `u64` | e.g. `1` |
 | topic 2 | subscriber | `Address` | subscriber's Stellar address |
 | topic 3 | merchant | `Address` | merchant's Stellar address |
+| data 0 | token | `Address` | the token the subscription is charged in |
 
 ### `subscription_updated`
 

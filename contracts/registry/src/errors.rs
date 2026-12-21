@@ -34,4 +34,7 @@ pub enum Error {
     PlanAlreadyRegistered = 12,
     /// Page size exceeds maximum allowed.
     PageSizeTooLarge = 13,
+    /// The update changed neither `total_charged` nor `status`, so it was
+    /// refused instead of counted and published again (issue #400).
+    NoOpUpdate = 14,
 }

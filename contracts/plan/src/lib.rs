@@ -39,8 +39,10 @@ pub const MAX_DESCRIPTION_LEN: u32 = 256;
 #[allow(missing_docs)]
 #[contractclient(name = "RegistryClient")]
 pub trait RegistryInterface {
-    /// Count a plan created by this contract.
-    fn register_plan(env: Env, plan_id: u64);
+    /// Count a plan created by this contract. Returns the registry's error
+    /// when it refuses, so a failed count surfaces as
+    /// `RegistryUpdateFailed` here.
+    fn register_plan(env: Env, plan_id: u64) -> Result<(), crate::Error>;
 }
 
 /// A merchant published a plan.
@@ -469,6 +471,9 @@ mod test;
 
 #[cfg(test)]
 mod errors_json_test;
+
+#[cfg(test)]
+mod registry_integration_test;
 
 #[cfg(test)]
 mod version_test;

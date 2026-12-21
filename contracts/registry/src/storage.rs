@@ -2,7 +2,8 @@ use soroban_sdk::{contracttype, Address, Env, Vec};
 
 use crate::{
     errors::Error,
-    types::{MerchantStats, RegistryStats, SubscriptionRecord, Writers},
+    types::{MerchantStats, RegistryStats, SubscriptionRecord, Writers, STATUS_ACTIVE,
+        STATUS_MERCHANT_ENDED},
 };
 
 use common::{
@@ -17,10 +18,9 @@ pub enum DataKey {
     Admin,
     /// Instance: contracts allowed to write.
     Writers,
-    /// Persistent: aggregate counters. Kept out of instance storage so it
-    /// has its own TTL and is not tied to the instance's 30-day bump.
     /// Persistent: aggregate counters. Kept out of instance storage so they
-    /// are not archived together with the instance's 30-day TTL.
+    /// are not archived together with the instance's 30-day TTL, and can be
+    /// extended by `keep_alive` on their own.
     Stats,
     /// Persistent: one subscription's record.
     Record(u64),
@@ -31,7 +31,7 @@ pub enum DataKey {
     /// Persistent: ids of subscriptions whose last reported status is the
     /// given status code, in the order they entered that status.
     ByStatus(u32),
-    /// Instance: per-merchant counters.
+    /// Persistent: per-merchant counters.
     MerchantStats(Address),
     /// Persistent: ids of a merchant's subscriptions, oldest first.
     ByMerchant(Address),
@@ -154,6 +154,28 @@ pub fn keep_all_subscriptions_alive(env: &Env) {
     let key = DataKey::AllSubscriptions;
     if env.storage().persistent().has(&key) {
         bump_persistent(env, &key);
+    }
+}
+
+/// Extend the TTL of the aggregate `Stats` counters if they exist. They are
+/// otherwise bumped only by a registration, plan count or update, so a quiet
+/// registry could archive them (issue #398).
+pub fn keep_stats_alive(env: &Env) {
+    let key = DataKey::Stats;
+    if env.storage().persistent().has(&key) {
+        bump_persistent(env, &key);
+    }
+}
+
+/// Extend the TTL of every `ByStatus` index that exists. Each status has its
+/// own key, so a status nobody transitions into or out of is otherwise only
+/// bumped while records still move (issue #398).
+pub fn keep_status_indexes_alive(env: &Env) {
+    for status in STATUS_ACTIVE..=STATUS_MERCHANT_ENDED {
+        let key = DataKey::ByStatus(status);
+        if env.storage().persistent().has(&key) {
+            bump_persistent(env, &key);
+        }
     }
 }
 

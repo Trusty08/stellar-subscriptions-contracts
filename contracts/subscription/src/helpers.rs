@@ -96,6 +96,9 @@ impl SubscriptionContract {
         start: u32,
         limit: u32,
     ) -> Result<Vec<Subscription>, Error> {
+        if limit > MAX_PAGE_SIZE {
+            return Err(Error::PageTooLarge);
+        }
         let mut out = Vec::new(env);
         let ids = storage::read_index(env, key);
         let len = ids.len();

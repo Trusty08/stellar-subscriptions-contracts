@@ -133,8 +133,12 @@ pub struct CapLowered {
 
 /// A plan's description was set or updated.
 ///
-/// Mirrors the plan contract's event so indexers can decode it from either
+/// Mirror of the plan contract's event so indexers can decode it from either
 /// contract. `description` is `None` when the description was cleared.
+///
+/// Never published by this contract; it exists only so indexers generated
+/// from this crate's ABI can decode the plan contract's event.
+#[allow(dead_code)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanDescriptionUpdated {

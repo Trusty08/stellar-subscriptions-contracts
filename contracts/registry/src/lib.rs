@@ -101,7 +101,8 @@ impl RegistryContract {
     }
 
     /// Index a new, Active subscription. Only the subscription contract may
-    /// call this.
+    /// call this. The registration event carries the payment token so
+    /// indexers need no extra record read (issue #399).
     pub fn register_subscription(
         env: Env,
         subscription_id: u64,
@@ -122,7 +123,7 @@ impl RegistryContract {
                 id: subscription_id,
                 subscriber: subscriber.clone(),
                 merchant: merchant.clone(),
-                token,
+                token: token.clone(),
                 total_charged: 0,
                 status: STATUS_ACTIVE,
             },
@@ -158,6 +159,7 @@ impl RegistryContract {
             subscription_id,
             subscriber,
             merchant,
+            token,
         }
         .publish(&env);
         Ok(())
@@ -168,7 +170,9 @@ impl RegistryContract {
     ///
     /// Mirrors the subscription contract's own rules so the index cannot
     /// drift into an impossible state: `total_charged` never decreases and a
-    /// Cancelled or Exhausted subscription never changes again.
+    /// Cancelled or Exhausted subscription never changes again. An update
+    /// that changes nothing is refused with `NoOpUpdate` instead of emitting
+    /// another `SubscriptionUpdated` (issue #400).
     pub fn update_subscription(
         env: Env,
         subscription_id: u64,
@@ -187,6 +191,13 @@ impl RegistryContract {
         }
         if total_charged < record.total_charged {
             return Err(Error::ChargedDecreased);
+        }
+        // An update that changes neither the total nor the status would only
+        // re-publish `SubscriptionUpdated` and leave every counter untouched,
+        // so it is refused (issue #400). Writers are expected to report only
+        // real lifecycle changes.
+        if total_charged == record.total_charged && record.status == status {
+            return Err(Error::NoOpUpdate);
         }
 
         let mut stats = storage::read_stats(&env);
@@ -304,7 +315,7 @@ impl RegistryContract {
     }
 
     /// A page of subscription ids whose last reported status is `status`
-    /// (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted).
+    /// (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted, 4 MerchantEnded).
     ///
     /// Returns at most `limit` ids, starting at offset `start` within the
     /// index for that status. `limit` may be at most [`MAX_PAGE_SIZE`]. An
@@ -315,7 +326,7 @@ impl RegistryContract {
         start: u32,
         limit: u32,
     ) -> Result<Vec<u64>, Error> {
-        if status > STATUS_EXHAUSTED {
+        if status > STATUS_MERCHANT_ENDED {
             return Err(Error::InvalidStatus);
         }
         if limit > MAX_PAGE_SIZE {
@@ -332,12 +343,24 @@ impl RegistryContract {
         Ok(out)
     }
 
-    /// Extend the TTL of the `AllSubscriptions` history so it cannot archive
-    /// while the registry is quiet. Permissionless: it only extends lifetime
-    /// and never changes data, so anyone (an operator's cron job, say) may call it.
+    /// Extend the TTL of the aggregate and index entries that only a write
+    /// would otherwise bump, so they cannot archive while the registry is
+    /// quiet (issue #398): the `Stats` counters and every `ByStatus` index.
+    ///
+    /// Permissionless: it only extends lifetime and never changes data, so
+    /// anyone (an operator's cron job, say) may call it.
+    ///
+    /// **Not covered:** the per-subscription `Record` entries, the
+    /// per-merchant `MerchantStats` counters and `ByMerchant` indexes, and
+    /// the `Plan` marks. Each of those has a key per record, so a single
+    /// entry point cannot enumerate them within the transaction budget;
+    /// they are bumped by the writes and reads that touch them. See
+    /// `docs/ttl-and-archival.md`.
     pub fn keep_alive(env: Env) {
         storage::bump_instance(&env);
+        storage::keep_stats_alive(&env);
         storage::keep_all_subscriptions_alive(&env);
+        storage::keep_status_indexes_alive(&env);
     }
 
     /// One page of Active subscription ids.
@@ -348,8 +371,9 @@ impl RegistryContract {
     /// reaches the length reported by `get_all_subscriptions`.
     ///
     /// Each call reads at most `limit` records, so its cost is bounded.
-    /// `limit` must be between 1 and 1000; anything else returns
-    /// `PageSizeTooLarge`. A `start` past the end returns an empty page.
+    /// `limit` must be between 1 and [`MAX_PAGE_SIZE`]; anything else
+    /// returns `PageSizeTooLarge`. A `start` past the end returns an empty
+    /// page.
     pub fn get_active_subscriptions_page(
         env: Env,
         start: u32,
@@ -411,5 +435,7 @@ impl RegistryContract {
     }
 }
 
+#[cfg(test)]
+mod fold_proptest;
 #[cfg(test)]
 mod test;
