@@ -48,6 +48,8 @@ The script compares the freshly built artifacts against `.github/wasm-size-budge
   scripts/check-wasm-size.sh --update
   ```
 
+These options are mutually exclusive. Unknown options or using both options prints usage and exits with status 2.
+
 Always run `make wasm` before `scripts/check-wasm-size.sh`; the script measures the artifacts on disk and does not build them itself.
 
 ## When it is acceptable to raise a budget
