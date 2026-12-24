@@ -28,8 +28,13 @@
   {"contract": "subscription", "code": 27, "name": "BatchTooLarge", "description": "A batch holds more ids than MAX_BATCH."},
   {"contract": "subscription", "code": 28, "name": "SubscriptionMerchantEnded", "description": "The merchant ended the subscription; it is final."},
   {"contract": "subscription", "code": 29, "name": "ListTooLarge", "description": "A list query would return more than MAX_LIST_SIZE entries."},
-  {"contract": "subscription", "code": 32, "name": "TooManySubscriptions", "description": "The subscriber already holds the maximum number of open subscriptions for this token."},
-  {"contract": "subscription", "code": 32, "name": "DuplicateSubscriptionId", "description": "A batch contains the same subscription id more than once."},
+  {"contract": "subscription", "code": 33, "name": "TooManySubscriptions", "description": "The subscriber already holds the maximum number of open subscriptions for this token."},
+  {"contract": "subscription", "code": 30, "name": "SubscriptionExpired", "description": "The current ledger is at or past expires_at."},
+  {"contract": "subscription", "code": 31, "name": "InvalidExpiry", "description": "expires_at must be zero (no expiry) or in the future."},
+  {"contract": "subscription", "code": 32, "name": "CapNotLowered", "description": "lower_cap was given a cap that is not strictly below the current one."},
+  {"contract": "subscription", "code": 33, "name": "TooManySubscriptions", "description": "The subscriber already holds the maximum number of open subscriptions for this token."},
+  {"contract": "subscription", "code": 34, "name": "PageTooLarge", "description": "A page limit exceeded MAX_PAGE_SIZE."},
+  {"contract": "subscription", "code": 35, "name": "DuplicateSubscriptionId", "description": "A batch contains the same subscription id more than once."},
   {"contract": "plan", "code": 1, "name": "AlreadyInitialized", "description": "Contract was already initialized."},
   {"contract": "plan", "code": 2, "name": "NotInitialized", "description": "Contract has not been initialized."},
   {"contract": "plan", "code": 3, "name": "Unauthorized", "description": "Caller is not authorized for this action."},
@@ -45,6 +50,7 @@
   {"contract": "plan", "code": 13, "name": "RegistryUpdateFailed", "description": "The linked registry refused to count the plan."},
   {"contract": "plan", "code": 14, "name": "InvalidPageSize", "description": "page_size must be between 1 and 1000."},
   {"contract": "plan", "code": 15, "name": "PlanAlreadyActive", "description": "reactivate_plan was called on a plan that is already active."},
+  {"contract": "plan", "code": 16, "name": "InvalidDescription", "description": "Description is empty or longer than MAX_DESCRIPTION_LEN bytes."},
   {"contract": "registry", "code": 1, "name": "AlreadyInitialized", "description": "Contract was already initialized."},
   {"contract": "registry", "code": 2, "name": "NotInitialized", "description": "Contract has not been initialized."},
   {"contract": "registry", "code": 3, "name": "Unauthorized", "description": "Caller is not authorized for this action."},
@@ -57,5 +63,6 @@
   {"contract": "registry", "code": 10, "name": "AlreadyFinal", "description": "The subscription is in a final status."},
   {"contract": "registry", "code": 11, "name": "Overflow", "description": "Checked arithmetic overflowed."},
   {"contract": "registry", "code": 12, "name": "PlanAlreadyRegistered", "description": "The plan is already registered."},
-  {"contract": "registry", "code": 13, "name": "PageSizeTooLarge", "description": "The requested page size is too large."}
+  {"contract": "registry", "code": 13, "name": "PageSizeTooLarge", "description": "Superseded by InvalidPageLimit; kept only so existing error codes stay append-only."},
+  {"contract": "registry", "code": 14, "name": "InvalidPageLimit", "description": "limit must be between 1 and MAX_PAGE_SIZE."}
 ]

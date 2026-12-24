@@ -99,6 +99,50 @@ run `stellar contract build`, and compare the wasm hashes above.
 redeploy and fill in this section, then move the current deployment into
 "Superseded".
 
+### Known drift since `a746709`
+
+The list above undersold how much has changed. Diffing every `pub fn` in
+each contract's `lib.rs` between commit `a746709` and current `main` shows
+these real entry points are live on the deployed contracts above:
+
+<details>
+<summary>Subscription — 25 added functions</summary>
+
+`get_admin`, `subscribe_simple`, `subscribe_until`, `batch_charge`,
+`batch_charge_soft`, `cancel_all`, `lower_cap`, `associate_plan`,
+`merchant_end`, `get_subscription_by_id`, `charge_status`,
+`charges_remaining`, `next_charge_in`, `get_allowance_status`,
+`count_open_by_token`, `get_subscription_count`, `count_by_subscriber`,
+`count_by_merchant`, `due_for_merchant`, `get_subscription_summary`,
+`get_by_subscriber_page`, `get_by_merchant_page`, `get_by_plan`,
+`get_by_plan_page`, `count_by_plan`
+
+</details>
+
+<details>
+<summary>Plan — 12 added functions</summary>
+
+`get_admin`, `version`, `set_plan_description`, `update_plan_description`,
+`get_plan_subscriber_count`, `increment_subscriber_count`,
+`reactivate_plan`, `get_active_plans_page`, `get_active_plans_by_merchant`,
+`get_plans_by_merchant_page`, `get_plan_count`, `get_plans_by_token`
+
+</details>
+
+<details>
+<summary>Registry — 7 added functions</summary>
+
+`version`, `get_sub_records_by_merchant`, `get_merchant_stats`,
+`get_sub_records_by_status`, `keep_alive`, `get_active_subscriptions_page`,
+`get_all_subscriptions_page`
+
+</details>
+
+(Produced by `diff <(git show a746709:<file> | grep -oP '(?<=pub fn )\w+')
+<(grep -oP '(?<=pub fn )\w+' <file>)` for each contract's `lib.rs`. Re-run
+this before redeploying to confirm the list is still current as of whatever
+commit is actually being deployed.)
+
 ```bash
 git rev-parse --short HEAD
 make wasm

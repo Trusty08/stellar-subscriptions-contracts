@@ -29,22 +29,20 @@ constants are set per contract; the values above are the subscription
 contract's, which is the one that must stay live between charges.)
 
 - **Instance storage** holds data there is only one of per contract:
-  `Admin`, `NextId`, linked contract addresses, `Writers`, `Stats`. It is
-  bumped to live 30 days (`INSTANCE_BUMP_AMOUNT`) whenever
-  `Admin`, `NextId`, linked contract addresses and `Writers`. It is
   `Admin`, `NextId`, linked contract addresses, `Writers`. It is
-  bumped to live 7 days (`INSTANCE_BUMP_AMOUNT`) whenever
+  bumped to live 30 days (`INSTANCE_BUMP_AMOUNT`) whenever
   `bump_instance(env)` runs, once its remaining TTL falls to
   `INSTANCE_LIFETIME_THRESHOLD` (29 days) or below. The 30-day bump is what
   lets a deployment with only monthly subscriptions go a full billing cycle
   without a contract call and still accept the next `charge`.
 - **Persistent storage** holds per-id records that must survive
   independently of each other: a `Subscription`, a `Plan`, a
-  `SubscriptionRecord`, and the index entries (`BySubscriber`, `ByMerchant`,
-  `AllSubscriptions`, `AllPlans`, and the registry's `Stats`). Each is bumped to live 30 days
-  `SubscriptionRecord`, the registry's aggregate `Stats` (moved here so a
-  quiet registry does not lose its counters with the instance entry), and the index entries (`BySubscriber`, `ByMerchant`,
-  `AllSubscriptions`, `AllPlans`). Each is bumped to live 30 days
+  `SubscriptionRecord`, the registry's aggregate `Stats` (moved there so a
+  quiet registry does not lose its counters with the instance entry), and the
+  index entries — `BySubscriber` and `ByMerchant` for the subscription and
+  plan contracts, and the registry's chunked `AllChunk(u32)` /
+  `MerchantChunk(Address, u32)` id indexes plus its keyed
+  `StatusMember(u32, u64)` membership entries. Each is bumped to live 30 days
   (`PERSISTENT_BUMP_AMOUNT`) via `bump_persistent(env, key)`, once its
   remaining TTL falls to `PERSISTENT_LIFETIME_THRESHOLD` (29 days) or below.
 
@@ -59,8 +57,9 @@ Every function that reads or writes a persistent entry calls
 - `read_sub` / `write_sub` (subscription), `read_plan` / `write_plan` (plan),
   `read_record` / `write_record` (registry) each bump the single entry they
   touch.
-- `read_index` / `push_index` (subscription, plan) and `read_all_ids` /
-  `push_id` (registry) bump the index entry they read or append to.
+- `read_index` / `push_index` (subscription, plan) and
+  `read_index_chunk` / `append_all_id` / `append_merchant_id` (registry) bump
+  the chunk entry they read or append to.
 
 This means the TTL clock restarts on the *entry*, not on a per-subscription
 basis across all its related entries. `charge` is the one entry point that
@@ -129,21 +128,32 @@ The `BySubscriber` / `ByMerchant` index entries for a subscriber or merchant
 with no activity for 30 days are equally subject to archival, independently
 of the `Sub(id)` entries they list.
 
-## The registry's `AllSubscriptions` history
+## The registry's chunked id history
 
-The registry keeps one persistent vec, `AllSubscriptions`, of every
-registered subscription id. It is bumped only by `register_subscription`. If
-no subscription is registered for the 30-day persistent window, the vec
-archives and `get_all_subscriptions` returns an empty result. The next
-registration then starts a new vec, so the earlier history is missing from the
-registry's view until it is restored.
+The registry keeps its registered-id history in chunked persistent entries,
+`AllChunk(u32)`, each holding at most `INDEX_CHUNK` (128) ids, plus one keyed
+`StatusMember(status, id)` entry per (status, id) pair and per-merchant
+`MerchantChunk(Address, u32)` entries bucketed the same way. A chunk is
+bumped by `register_subscription` (the append that fills it) and by any page
+view that reads it, and a record is bumped whenever it is read or written, so
+a merchant whose pages are still being viewed keeps its history alive without
+new registrations.
 
-Mitigation: `keep_alive()` on the registry extends the TTL of
-`AllSubscriptions` and the instance storage. It is permissionless and changes
-no data. Call it at least every 20 days, for example from a scheduled job. The
-test `history_survives_a_quiet_period_when_kept_alive` in
+If no entry of that history is touched for the 30-day persistent window, the
+untouched entries archive, and the affected pages return fewer ids until they
+are restored. The next registration appends into a fresh chunk, so the earlier
+ids are missing from the registry's view until they are restored.
+
+Mitigation: `keep_alive()` on the registry extends the TTL of the instance
+storage, the aggregate `Stats` entry, and a bounded window of registry-wide
+chunk entries — 64 chunks per call — advancing a stored cursor so repeated
+calls eventually cover every chunk, including for a registry whose history
+spans many chunks. It is permissionless and changes no data. Call it at least
+every 20 days, for example from a scheduled job. The test
+`history_survives_a_quiet_period_when_kept_alive` in
 `contracts/registry/src/test.rs` covers a 60-day quiet period with that
-cadence.
+cadence, and `keep_alive_extends_the_first_chunk_ttl` covers the chunk bump
+itself.
 
 ## Restoring an archived entry
 

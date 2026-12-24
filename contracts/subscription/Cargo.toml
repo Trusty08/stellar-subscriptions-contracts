@@ -2,6 +2,7 @@
 name = "subscription"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.91.0"
 publish = false
 description = "Recurring, capped, revocable pull payments on Soroban"
 
@@ -22,7 +23,7 @@ common = { path = "../common" }
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 proptest = "1.5"
-criterion = { version = "0.5", default-features = false }
+criterion = { version = "0.8", default-features = false }
 # Test-only: deploy the real plan and registry contracts for integration tests.
 plan = { path = "../plan", features = ["testutils"] }
 registry = { path = "../registry", features = ["testutils"] }

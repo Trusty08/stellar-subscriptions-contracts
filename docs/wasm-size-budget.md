@@ -4,7 +4,17 @@ The WASM bundle size is tracked in CI so that regressions are caught in review r
 
 ## Current budgets
 
-Budgets live in [`.github/wasm-size-budget.json`](../.github/wasm-size-budget.json). Each entry records the maximum allowed size (in bytes) for a build artifact, along with a small tolerance for toolchain noise.
+Budgets live in [`.github/wasm-size-budget.json`](../.github/wasm-size-budget.json). Each budget is the measured artifact size plus `budget_margin_bytes`, currently 4 KiB (4096 bytes):
+
+| Contract | Measured size | Margin | Budget |
+| --- | ---: | ---: | ---: |
+| subscription | 40,507 B | 4,096 B | 44,603 B |
+| plan | 22,904 B | 4,096 B | 27,000 B |
+| registry | 23,757 B | 4,096 B | 27,853 B |
+
+These measurements come from the successful CI wasm build on 2026-10-23 at commit `3af60039c63d129f46f3f89bb0f99af6d3f24baa`. They are historical and predate the current source; refresh them after a successful wasm build of the current source.
+
+The `warn_threshold_bytes` setting is 1 KiB (1024 bytes). The script warns when an artifact is within that many bytes of its budget, and fails if it exceeds the budget. In `--json` output, this is represented by the `near_budget` field; the warning is also written to stderr.
 
 The CI job `wasm-size-budget` (defined in `.github/workflows/ci.yml`) compares the sizes produced by the current commit against these budgets. If any artifact exceeds its budget and the pull request does not carry the `size-budget-approved` label, the job fails.
 
@@ -32,11 +42,13 @@ The script compares the freshly built artifacts against `.github/wasm-size-budge
   scripts/check-wasm-size.sh --json
   ```
 
-- `--update` — rewrite `.github/wasm-size-budget.json` with the sizes of the current build. Only use this when you have decided to raise a budget (see below); it is not a way to make a failing check pass.
+- `--update` — rewrite `.github/wasm-size-budget.json` with each current build size plus the configured budget margin. Only use this when you have decided to raise a budget (see below); it is not a way to make a failing check pass.
 
   ```sh
   scripts/check-wasm-size.sh --update
   ```
+
+These options are mutually exclusive. Unknown options or using both options prints usage and exits with status 2.
 
 Always run `make wasm` before `scripts/check-wasm-size.sh`; the script measures the artifacts on disk and does not build them itself.
 
@@ -72,7 +84,7 @@ When raising a budget, include in the pull request description:
    scripts/check-wasm-size.sh --update
    ```
 
-4. Review the diff in `.github/wasm-size-budget.json` — it should touch only the artifacts whose sizes actually changed, and the new numbers should match the `--json` output.
+4. Review the diff in `.github/wasm-size-budget.json` — it should touch only the artifacts whose sizes actually changed, and each budget should equal its measured size plus `budget_margin_bytes`.
 5. Commit the updated budget file together with the change that caused the increase.
 
 ## The `size-budget-approved` label workflow

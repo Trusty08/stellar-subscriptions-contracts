@@ -85,16 +85,12 @@ SUBSCRIBE_OUTPUT="$(
     -- \
     subscribe_simple \
       --subscriber "${SUBSCRIBER_IDENTITY}" \
-      --merchant "${MERCHANT_IDENTITY}" \
-      --token "${TOKEN_CONTRACT_ID}" \
-      --amount_per_period "${AMOUNT_PER_PERIOD}" \
+      --merchant "${DEMO_MERCHANT}" \
+      --token "${DEMO_TOKEN}" \
+      --amount_per_period "${PLAN_AMOUNT}" \
       --interval_ledgers "${INTERVAL_LEDGERS}" \
-      --total_cap "${TOTAL_CAP}" \
+      --total_cap "${DEFAULT_CAP}" \
       --plan_id "${PLAN_ID}"
-    subscribe \
-      --plan_id "${PLAN_ID}" \
-      --subscriber "${DEMO_SUBSCRIBER}" \
-      --trial_ledgers "${TRIAL_LEDGERS:-0}"
 )"
 
 # The invoke command prints the returned subscription id (a u64) on stdout.

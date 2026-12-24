@@ -26,12 +26,18 @@ pub enum Error {
     InvalidStatus = 8,
     /// total_charged only ever grows.
     ChargedDecreased = 9,
-    /// A Cancelled or Exhausted subscription cannot change.
+    /// A final subscription cannot change again. The single exception is a
+    /// MerchantEnded record moving to Cancelled, which the subscription
+    /// contract itself may report.
     AlreadyFinal = 10,
     /// Checked arithmetic overflowed.
     Overflow = 11,
     /// That plan id has already been registered.
     PlanAlreadyRegistered = 12,
-    /// Page size exceeds maximum allowed.
+    /// Page size exceeds maximum allowed. Superseded by `InvalidPageLimit`;
+    /// kept so existing error decodes keep matching, since codes are
+    /// append-only.
     PageSizeTooLarge = 13,
+    /// Page limit must be between 1 and MAX_PAGE_SIZE.
+    InvalidPageLimit = 14,
 }

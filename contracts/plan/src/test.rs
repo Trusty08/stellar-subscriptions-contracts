@@ -272,6 +272,61 @@ fn create_plan_rejects_an_oversized_description() {
 }
 
 #[test]
+fn create_plan_description_length_is_measured_in_bytes_not_characters() {
+    let s = Setup::new();
+
+    // Table of (description, expected outcome). `é` is 2 bytes in UTF-8, so
+    // these two multi-byte cases are the ones that would behave differently
+    // if the real validation measured `.chars().count()` instead of the
+    // real `.len()` (bytes): 128 "é"s is exactly 256 bytes (128 chars), and
+    // 129 "é"s is 258 bytes (129 chars) -- still far under 256 *chars*, so
+    // a char-counting bug would wrongly accept it, while the real
+    // byte-based check must reject it.
+    let cases = [
+        (std::string::String::new(), true),
+        ("x".repeat(MAX_DESCRIPTION_LEN as usize), true),
+        ("x".repeat(MAX_DESCRIPTION_LEN as usize + 1), false),
+        ("é".repeat(128), true),
+        ("é".repeat(129), false),
+    ];
+
+    for (desc, should_succeed) in &cases {
+        let result = s.client.try_create_plan(
+            &s.merchant,
+            &s.name("Pro"),
+            &s.token,
+            &AMOUNT,
+            &INTERVAL,
+            &CAP,
+            &Some(s.name(desc.as_str())),
+        );
+        if *should_succeed {
+            match result {
+                Ok(Ok(id)) => assert_eq!(
+                    s.client.get_plan(&id).description,
+                    Some(s.name(desc.as_str())),
+                    "description of {} bytes should have been accepted",
+                    desc.len(),
+                ),
+                other => panic!(
+                    "description of {} bytes should have been accepted, got {other:?}",
+                    desc.len(),
+                ),
+            }
+        } else {
+            expect_err(result, Error::InvalidDescription);
+        }
+    }
+}
+
+#[test]
+fn create_plan_accepts_no_description_at_all() {
+    let s = Setup::new();
+    let id = s.create(&s.merchant, "Pro");
+    assert_eq!(s.client.get_plan(&id).description, None);
+}
+
+#[test]
 fn the_merchant_can_update_the_plan_description() {
     let s = Setup::new();
     let id = s.create(&s.merchant, "Pro");
@@ -678,8 +733,13 @@ fn get_active_plans_page_returns_the_first_n_plans() {
     let c = s.create(&s.merchant, "C");
     let d = s.create(&s.merchant, "D");
 
-    assert_eq!(ids(s.client.get_active_plans_page(&0, &2)), [a, b]);
-    assert_eq!(ids(s.client.get_active_plans_page(&2, &2)), [c, d]);
+    let (next, page) = s.client.get_active_plans_page(&0, &2);
+    assert_eq!(ids(page), [a, b]);
+    assert_eq!(next, 2);
+
+    let (next2, page2) = s.client.get_active_plans_page(&next, &2);
+    assert_eq!(ids(page2), [c, d]);
+    assert_eq!(next2, u32::MAX);
 }
 
 #[test]
@@ -688,8 +748,12 @@ fn get_active_plans_page_beyond_the_end_is_empty() {
     s.create(&s.merchant, "A");
     s.create(&s.merchant, "B");
     let empty: std::vec::Vec<u64> = std::vec::Vec::new();
-    assert_eq!(ids(s.client.get_active_plans_page(&2, &2)), empty);
-    assert_eq!(ids(s.client.get_active_plans_page(&100, &2)), empty);
+    let (next, page) = s.client.get_active_plans_page(&2, &2);
+    assert_eq!(ids(page), empty);
+    assert_eq!(next, u32::MAX);
+    let (next2, page2) = s.client.get_active_plans_page(&100, &2);
+    assert_eq!(ids(page2), empty);
+    assert_eq!(next2, u32::MAX);
 }
 
 #[test]
@@ -705,6 +769,38 @@ fn get_active_plans_page_rejects_an_invalid_limit() {
             .try_get_active_plans_page(&0, &(MAX_PAGE_SIZE + 1)),
         Error::InvalidPageSize,
     );
+}
+
+#[test]
+fn get_active_plans_page_cursor_skips_inactive_plans_correctly() {
+    let s = Setup::new();
+    // Create 5 plans: A, B, C, D, E; deactivate B and D (positions 1 and 3).
+    let a = s.create(&s.merchant, "A");
+    let b = s.create(&s.merchant, "B");
+    let c = s.create(&s.merchant, "C");
+    let d = s.create(&s.merchant, "D");
+    let e = s.create(&s.merchant, "E");
+    s.client.deactivate_plan(&s.merchant, &b);
+    s.client.deactivate_plan(&s.merchant, &d);
+
+    // All-plans positions: 0=A(active), 1=B(inactive), 2=C(active), 3=D(inactive), 4=E(active)
+    // Page 1: start=0, limit=2 -> returns A(0) and C(2), next_start=3 (position after C)
+    let (next, page) = s.client.get_active_plans_page(&0, &2);
+    assert_eq!(ids(page), [a, c]);
+    assert_eq!(next, 3);
+
+    // Page 2: start=3 (from cursor), limit=2 -> D is inactive, E is active -> returns E(4), next=MAX
+    let (next2, page2) = s.client.get_active_plans_page(&next, &2);
+    assert_eq!(ids(page2), [e]);
+    assert_eq!(next2, u32::MAX);
+
+    // Using next by-active-count (naive approach) would give start=0+2=2.
+    // start=2 -> scans from C(active), D(inactive), E(active) = [C, E], missing A was already seen.
+    // But if the caller naively advances start by number_returned=2: start=2 returns [C,E].
+    // That would duplicate C, proving the cursor is necessary.
+    let (_, naive_page) = s.client.get_active_plans_page(&2, &2);
+    assert_eq!(ids(naive_page), [c, e]); // C appears again: naive advance is wrong
+    let _ = (b, d);
 }
 
 #[test]
@@ -743,6 +839,48 @@ fn get_plans_by_merchant_page_returns_the_requested_slice() {
     assert_eq!(ids(s.client.get_plans_by_merchant_page(&s.merchant, &5, &2)), empty);
     expect_err(
         s.client.try_get_plans_by_merchant_page(&s.merchant, &0, &0),
+        Error::InvalidPageSize,
+    );
+}
+
+#[test]
+fn get_active_plans_by_merchant_page_returns_only_active_plans() {
+    let s = Setup::new();
+    let a = s.create(&s.merchant, "A");
+    let b = s.create(&s.merchant, "B");
+    let c = s.create(&s.merchant, "C");
+    let d = s.create(&s.merchant, "D");
+    let e = s.create(&s.merchant, "E");
+    s.client.deactivate_plan(&s.merchant, &b);
+    s.client.deactivate_plan(&s.merchant, &d);
+
+    assert_eq!(
+        ids(s.client.get_active_plans_by_merchant_page(&s.merchant, &0, &2)),
+        [a, c]
+    );
+    assert_eq!(
+        ids(s.client.get_active_plans_by_merchant_page(&s.merchant, &3, &2)),
+        [e]
+    );
+    let empty: std::vec::Vec<u64> = std::vec::Vec::new();
+    assert_eq!(
+        ids(s.client.get_active_plans_by_merchant_page(&s.merchant, &5, &2)),
+        empty
+    );
+}
+
+#[test]
+fn get_active_plans_by_merchant_page_rejects_an_invalid_limit() {
+    let s = Setup::new();
+    s.create(&s.merchant, "A");
+    expect_err(
+        s.client
+            .try_get_active_plans_by_merchant_page(&s.merchant, &0, &0),
+        Error::InvalidPageSize,
+    );
+    expect_err(
+        s.client
+            .try_get_active_plans_by_merchant_page(&s.merchant, &0, &(MAX_PAGE_SIZE + 1)),
         Error::InvalidPageSize,
     );
 }
@@ -808,10 +946,18 @@ fn get_plans_by_token_respects_offset_and_limit() {
 }
 
 #[test]
-fn get_plans_by_token_zero_limit_returns_empty() {
+fn get_plans_by_token_rejects_an_invalid_limit() {
     let s = Setup::new();
     s.create(&s.merchant, "A");
-    assert!(s.client.get_plans_by_token(&s.token, &0, &0).is_empty());
+    expect_err(
+        s.client.try_get_plans_by_token(&s.token, &0, &0),
+        Error::InvalidPageSize,
+    );
+    expect_err(
+        s.client
+            .try_get_plans_by_token(&s.token, &0, &(MAX_PAGE_SIZE + 1)),
+        Error::InvalidPageSize,
+    );
 }
 
 #[test]
@@ -885,6 +1031,54 @@ fn update_plan_description_rejects_too_long_description() {
         .client
         .try_update_plan_description(&s.merchant, &id, &Some(long));
     assert_eq!(result, Err(Ok(Error::InvalidDescription)));
+}
+
+#[test]
+fn update_plan_description_length_is_measured_in_bytes_not_characters() {
+    let s = Setup::new();
+    let id = s.create(&s.merchant, "A");
+
+    // Same boundary and multi-byte cases as
+    // `create_plan_description_length_is_measured_in_bytes_not_characters`,
+    // exercised here against `update_plan_description` instead, since it
+    // enforces `MAX_DESCRIPTION_LEN` with its own separate check.
+    let cases = [
+        (std::string::String::new(), true),
+        ("x".repeat(MAX_DESCRIPTION_LEN as usize), true),
+        ("x".repeat(MAX_DESCRIPTION_LEN as usize + 1), false),
+        ("é".repeat(128), true),
+        ("é".repeat(129), false),
+    ];
+
+    for (desc, should_succeed) in &cases {
+        let result = s.client.try_update_plan_description(
+            &s.merchant,
+            &id,
+            &Some(s.name(desc.as_str())),
+        );
+        if *should_succeed {
+            match result {
+                Ok(Ok(())) => assert_eq!(
+                    s.client.get_plan(&id).description,
+                    Some(s.name(desc.as_str())),
+                    "description of {} bytes should have been accepted",
+                    desc.len(),
+                ),
+                other => panic!(
+                    "description of {} bytes should have been accepted, got {other:?}",
+                    desc.len(),
+                ),
+            }
+        } else {
+            let before = s.client.get_plan(&id).description;
+            expect_err(result, Error::InvalidDescription);
+            assert_eq!(
+                s.client.get_plan(&id).description,
+                before,
+                "a rejected update must leave the existing description untouched"
+            );
+        }
+    }
 }
 
 #[test]

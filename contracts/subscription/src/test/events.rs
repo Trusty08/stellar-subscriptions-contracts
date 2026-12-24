@@ -170,12 +170,16 @@ fn cancel_emits_cancelled_with_the_unused_cap() {
     let s = Setup::new();
     let id = s.subscribe();
     s.client.charge(&s.merchant, &id);
+    let now = s.ledger();
     s.client.cancel(&s.subscriber, &id);
     assert_only_event(
         &s,
         Cancelled {
             subscription_id: id,
             subscriber: s.subscriber.clone(),
+            token: s.token.address.clone(),
+            amount_per_period: AMOUNT,
+            ledger: now,
             total_charged: AMOUNT,
             unused_cap: CAP - AMOUNT,
             allowance_updated: true,
@@ -191,12 +195,16 @@ fn cancel_reports_the_exact_unused_cap_after_a_known_number_of_charges() {
     s.client.charge(&s.merchant, &id);
     s.advance(INTERVAL);
     s.client.charge(&s.merchant, &id);
+    let now = s.ledger();
     s.client.cancel(&s.subscriber, &id);
     assert_only_event(
         &s,
         Cancelled {
             subscription_id: id,
             subscriber: s.subscriber.clone(),
+            token: s.token.address.clone(),
+            amount_per_period: 60,
+            ledger: now,
             total_charged: 120,
             unused_cap: 180,
             allowance_updated: true,
@@ -209,14 +217,39 @@ fn cancel_reports_the_exact_unused_cap_after_a_known_number_of_charges() {
 fn cancel_with_no_charges_reports_the_full_cap_as_unused() {
     let s = Setup::new();
     let id = s.subscribe_with(AMOUNT, INTERVAL, 100);
+    let now = s.ledger();
     s.client.cancel(&s.subscriber, &id);
     assert_only_event(
         &s,
         Cancelled {
             subscription_id: id,
             subscriber: s.subscriber.clone(),
+            token: s.token.address.clone(),
+            amount_per_period: AMOUNT,
+            ledger: now,
             total_charged: 0,
             unused_cap: 100,
+            allowance_updated: true,
+            registry_updated: true,
+        },
+    );
+}
+
+#[test]
+fn cancelled_event_ledger_matches_the_ledger_advanced_before_cancelling() {
+    let s = Setup::new();
+    let id = s.subscribe();
+    s.advance(7);
+    let captured = s.ledger();
+    s.client.cancel(&s.subscriber, &id);
+    assert_only_event(
+        &s,
+        Cancelled {
+            subscription_id: id,
+            subscriber: s.subscriber.clone(),
+            ledger: captured,
+            total_charged: 0,
+            unused_cap: CAP,
             allowance_updated: true,
             registry_updated: true,
         },
@@ -265,7 +298,6 @@ fn resumed_event_keeps_the_original_due_date_when_resumed_early() {
 fn pause_emits_paused() {
     let s = Setup::new();
     let id = s.subscribe();
-    let now = s.ledger();
     s.client.pause(&s.subscriber, &id);
     assert_only_event(
         &s,

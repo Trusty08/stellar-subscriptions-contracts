@@ -4,7 +4,7 @@
 //! Each event's first topic is its snake_case name (`subscribed`, `charged`,
 //! ...), followed by the subscription id and the party that acted.
 
-use soroban_sdk::{contractevent, Address};
+use soroban_sdk::{contractevent, Address, String};
 
 /// A subscriber granted a new authorization.
 #[contractevent]
@@ -23,7 +23,6 @@ pub struct Subscribed {
     pub plan_id: u64,
     /// Number of ledgers in the trial period granted at subscription time.
     pub trial_ledgers: u32,
-    /// Ledger at which the subscription expires.
     /// Ledger after which the subscription can no longer be charged.
     pub expires_at: u32,
 }
@@ -52,6 +51,10 @@ pub struct Cancelled {
     pub subscription_id: u64,
     #[topic]
     pub subscriber: Address,
+    pub token: Address,
+    pub amount_per_period: i128,
+    /// Ledger sequence at which the cancellation took effect.
+    pub ledger: u32,
     pub total_charged: i128,
     /// Cap that was authorized but never charged.
     pub unused_cap: i128,
@@ -71,6 +74,7 @@ pub struct Paused {
     pub subscription_id: u64,
     #[topic]
     pub subscriber: Address,
+    /// Ledger sequence at which the pause took effect.
     pub ledger: u32,
 }
 
@@ -116,7 +120,14 @@ pub struct MerchantEnded {
     pub subscription_id: u64,
     #[topic]
     pub merchant: Address,
+    pub token: Address,
+    pub amount_per_period: i128,
+    /// Ledger sequence at which the subscription ended.
+    pub ledger: u32,
     pub total_charged: i128,
+    /// Whether the linked registry (if any) recorded the ending.
+    /// The end takes effect regardless.
+    pub registry_updated: bool,
 }
 
 /// A subscriber lowered a subscription's total cap.

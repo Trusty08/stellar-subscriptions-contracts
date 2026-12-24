@@ -1,174 +1,193 @@
-//! Tests for the `charge` entrypoint.
 //!
 //! Covers wallet-address merchants as well as contract-account merchants
-//! (C... addresses) to confirm authorization semantics are identical.
+//! (C... addresses) to confirm authorization semantics are identical, and
+//! the charge-time transition to Exhausted that clears the plan index.
 
 extern crate std;
 
+use plan::{PlanContract, PlanContractClient};
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, testutils::Address as _, token, Address, Env, String,
+    contract, contractimpl, testutils::Address as _, Address, Env,
 };
 
+use super::setup::{expect_err, Setup, AMOUNT, CAP, INTERVAL};
 use crate::{Error, SubStatus, SubscriptionContract, SubscriptionContractClient};
 
-/// Minimal merchant contract used to exercise contract-account merchants.
-/// It forwards `charge` calls to the subscription contract so we can verify
-/// that a C... address is treated exactly like a wallet merchant.
+/// Minimal merchant contract. Its contract address is the merchant, so the
+/// subscription contract will call `merchant.require_auth()` on a C...
+/// address. `charge` is forwarded through it so the subscription contract
+/// sees the merchant contract as the caller.
 #[contract]
 pub struct MerchantContract;
 
 #[contractimpl]
 impl MerchantContract {
-    /// Called by the subscription contract's `charge`; records the last
-    /// charged amount so tests can assert the call actually happened.
-    pub fn on_charge(env: Env, amount: i128) {
-        env.storage()
-            .instance()
-            .set(&symbol_short!("last"), &amount);
-    }
-
     /// Have the merchant contract itself invoke `charge` on the subscription
-    /// contract. Because the subscription contract calls `merchant.require_auth()`,
-    /// this succeeds only when the caller is the merchant contract.
+    /// contract.
     pub fn charge(
         env: Env,
         subscription: Address,
-        subscriber: Address,
-        merchant: Address,
-    ) -> i128 {
+        subscription_id: u64,
+    ) -> Result<(), crate::Error> {
         let client = SubscriptionContractClient::new(&env, &subscription);
-        client.charge(&subscriber, &merchant)
+        client.charge(&env.current_contract_address(), &subscription_id)
     }
-
-    pub fn last_charged(env: Env) -> i128 {
-        env.storage()
-            .instance()
-            .get(&symbol_short!("last"))
-            .unwrap_or(0)
-    }
-}
-
-fn setup_token<'a>(env: &Env, admin: &Address) -> (Address, token::StellarAssetClient<'a>) {
-    let sac = env.register_stellar_asset_contract_v2(admin.clone());
-    let token_id = sac.address();
-    let token_admin = token::StellarAssetClient::new(env, &token_id);
-    (token_id, token_admin)
 }
 
 #[test]
 fn charge_by_contract_merchant_succeeds() {
-    let env = Env::default();
-    env.mock_all_auths();
+    let s = Setup::new();
 
-    let admin = Address::generate(&env);
-    let subscriber = Address::generate(&env);
-
-    let (token_id, token_admin) = setup_token(&env, &admin);
-    token_admin.mint(&subscriber, &1_000);
-
-    // Deploy the merchant contract; its address is a C... address.
-    let merchant_id = env.register_contract(None, MerchantContract);
-    let merchant_client = MerchantContractClient::new(&env, &merchant_id);
-
-    let subscription_id = env.register_contract(None, SubscriptionContract);
-    let subscription_client = SubscriptionContractClient::new(&env, &subscription_id);
-
-    let plan_id = subscription_client.create_plan(
-        &merchant_id,
-        &token_id,
-        &100,
-        &Interval::Month,
-        &String::from_str(&env, "contract merchant plan"),
+    // Deploy a contract-address merchant and subscribe to it.
+    let merchant_contract = s.env.register(MerchantContract, ());
+    let id = s.client.subscribe(
+        &s.subscriber,
+        &merchant_contract,
+        &s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &CAP,
+        &0,
+        &0,
     );
 
-    subscription_client.subscribe(&subscriber, &plan_id);
+    // The merchant contract invokes `charge` on its own behalf.
+    MerchantContractClient::new(&s.env, &merchant_contract)
+        .charge(&s.client.address, &id);
 
-    // The merchant contract calls `charge` on its own behalf.
-    let charged = merchant_client.charge(&subscription_id, &subscriber, &merchant_id);
-    assert_eq!(charged, 100);
+    let sub = s.client.get_subscription_by_id(&id);
+    assert_eq!(sub.total_charged, AMOUNT);
+    testutils::{Address as _, Register as _},
+    Address, String,
+};
 
-    let sub = subscription_client.get_subscription(&subscriber, &plan_id).unwrap();
-    assert_eq!(sub.status, SubStatus::Active);
+use super::setup::{expect_err, Setup, AMOUNT, CAP, INTERVAL};
+use crate::{Error, SubStatus};
+
+/// A charge by the merchant the subscription names must move funds and
+/// update the subscription, for a plain wallet merchant.
+#[test]
+fn charge_by_wallet_merchant_succeeds() {
+    let s = Setup::new();
+    let id = s.subscribe();
+    s.client.charge(&s.merchant, &id);
+
+    assert_eq!(s.sub(id).status, SubStatus::Active);
+    assert_eq!(s.sub(id).total_charged, AMOUNT);
+    assert_eq!(s.balance(&s.merchant), AMOUNT);
 }
 
+/// A contract-account merchant (a C... address) is treated exactly like a
+/// wallet merchant: its forwarded `charge` call succeeds because the
+/// subscription names that contract.
+#[test]
+fn charge_by_contract_merchant_succeeds() {
+    let s = Setup::new();
+    let merchant = s.env.register(super::setup::MerchantContract, ());
+    let merchant_client = super::setup::MerchantContractClient::new(&s.env, &merchant);
+    let id = s.subscribe_with_merchant(&merchant);
+
+    merchant_client.charge(&s.client.address, &id);
+
+    let sub = s.sub(id);
+    assert_eq!(sub.status, SubStatus::Active);
+    assert_eq!(sub.merchant, merchant);
+    assert_eq!(s.balance(&merchant), AMOUNT);
+}
+
+/// Only the merchant the subscription names may charge it; anyone else,
+/// wallet or contract, is refused with NotMerchant.
 #[test]
 fn charge_by_third_party_for_contract_merchant_fails() {
-    let env = Env::default();
-    env.mock_all_auths();
+    let s = Setup::new();
 
-    let admin = Address::generate(&env);
-    let subscriber = Address::generate(&env);
-    let third_party = Address::generate(&env);
-
-    let (token_id, token_admin) = setup_token(&env, &admin);
-    token_admin.mint(&subscriber, &1_000);
-
-    let merchant_id = env.register_contract(None, MerchantContract);
-
-    let subscription_id = env.register_contract(None, SubscriptionContract);
-    let subscription_client = SubscriptionContractClient::new(&env, &subscription_id);
-
-    let plan_id = subscription_client.create_plan(
-        &merchant_id,
-        &token_id,
-        &100,
-        &Interval::Month,
-        &String::from_str(&env, "contract merchant plan"),
+    let merchant_contract = s.env.register(MerchantContract, ());
+    let id = s.client.subscribe(
+        &s.subscriber,
+        &merchant_contract,
+        &s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &CAP,
+        &0,
+        &0,
     );
 
-    subscription_client.subscribe(&subscriber, &plan_id);
+    // A third party (not the merchant) cannot charge.
+    let third_party = Address::generate(&s.env);
+    expect_err(
+        s.client.try_charge(&third_party, &id),
+        Error::NotMerchant,
+    );
+    // No funds should have moved.
+    assert_eq!(s.client.get_subscription_by_id(&id).total_charged, 0);
+fn charge_by_any_other_merchant_fails() {
+    let s = Setup::new();
+    let id = s.subscribe();
+    let stranger = Address::generate(&s.env);
 
-    // A third party cannot charge on behalf of the merchant contract.
-    let result = subscription_client.try_charge(&subscriber, &third_party);
-    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    expect_err(
+        s.client.try_charge(&stranger, &id),
+        Error::NotMerchant,
+    );
+    assert_eq!(s.sub(id).total_charged, 0);
+    assert_eq!(s.balance(&s.merchant), 0);
 }
 
+/// A charge that brings `total_charged` to `total_cap` marks the
+/// subscription Exhausted, and the exhausted subscription leaves the plan
+/// index so the plan views only list open subscriptions.
 #[test]
 fn charge_to_exhaustion_removes_subscription_from_plan_index() {
-    let env = Env::default();
-    env.mock_all_auths();
+    // With a cap equal to one period the second charge must fail.
+    let s = Setup::new();
+    let id = s.subscribe_with(AMOUNT, INTERVAL, AMOUNT);
 
-    let admin = Address::generate(&env);
-    let subscriber = Address::generate(&env);
+    // First charge exhausts the subscription.
+    s.client.charge(&s.merchant, &id);
+    assert_eq!(s.sub(id).status, SubStatus::Exhausted);
 
-    let (token_id, token_admin) = setup_token(&env, &admin);
-    // Fund exactly enough for two charges of 100.
-    token_admin.mint(&subscriber, &200);
-
-    let merchant = Address::generate(&env);
-
-    let subscription_id = env.register_contract(None, SubscriptionContract);
-    let subscription_client = SubscriptionContractClient::new(&env, &subscription_id);
-
-    let plan_id = subscription_client.create_plan(
-        &merchant,
-        &token_id,
-        &100,
-        &Interval::Month,
-        &String::from_str(&env, "exhaustion plan"),
+    // A subsequent charge fails because the subscription is exhausted.
+    s.advance(INTERVAL);
+    expect_err(
+        s.client.try_charge(&s.merchant, &id),
+        Error::SubscriptionExhausted,
+    );
+    assert_eq!(s.sub(id).total_charged, AMOUNT);
+    let s = Setup::new();
+    let plans = PlanContractClient::new(&s.env, &s.env.register(PlanContract, ()));
+    plans.initialize(&s.admin);
+    s.client.set_plan_contract(&s.admin, &plans.address);
+    let plan_id = plans.create_plan(
+        &s.merchant,
+        &String::from_str(&s.env, "Pro"),
+        &s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &CAP,
+        &None,
+    );
+    // A cap of exactly one period, so a single charge exhausts.
+    let id = s.client.subscribe(
+        &s.subscriber,
+        &s.merchant,
+        &s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &AMOUNT,
+        &plan_id,
+        &0,
     );
 
-    subscription_client.subscribe(&subscriber, &plan_id);
+    // Before the charge the subscription is indexed under its plan.
+    assert_eq!(s.client.count_by_plan(&plan_id), 1);
+    assert_eq!(s.client.get_by_plan(&plan_id).len(), 1);
 
-    // First charge: still active and still indexed under the plan.
-    subscription_client.charge(&subscriber, &merchant);
-    assert_eq!(
-        subscription_client.get_subscription(&subscriber, &plan_id).unwrap().status,
-        SubscriptionStatus::Active
-    );
-    assert_eq!(subscription_client.count_by_plan(&plan_id), 1);
-    assert_eq!(subscription_client.get_by_plan(&plan_id).len(), 1);
-    assert_eq!(subscription_client.get_by_plan_page(&plan_id, &0, &10).len(), 1);
+    s.client.charge(&s.merchant, &id);
 
-    // Second charge drains the balance and exhausts the subscription.
-    subscription_client.charge(&subscriber, &merchant);
-    assert_eq!(
-        subscription_client.get_subscription(&subscriber, &plan_id).unwrap().status,
-        SubscriptionStatus::Exhausted
-    );
-
-    // Exhausted subscriptions must no longer appear in the plan views.
-    assert_eq!(subscription_client.count_by_plan(&plan_id), 0);
-    assert_eq!(subscription_client.get_by_plan(&plan_id).len(), 0);
-    assert_eq!(subscription_client.get_by_plan_page(&plan_id, &0, &10).len(), 0);
+    assert_eq!(s.sub(id).status, SubStatus::Exhausted);
+    // Exhausted subscriptions no longer appear in the plan views.
+    assert_eq!(s.client.count_by_plan(&plan_id), 0);
+    assert_eq!(s.client.get_by_plan(&plan_id).len(), 0);
+    assert_eq!(s.client.get_by_plan_page(&plan_id, &0, &10).len(), 0);
 }

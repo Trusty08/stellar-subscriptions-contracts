@@ -15,12 +15,37 @@ fn merchant_end_emits_merchant_ended_with_correct_fields() {
     let total_charged = s.client.get_subscription(&id).total_charged;
     assert_eq!(total_charged, AMOUNT);
 
+    let ledger = s.ledger();
     s.client.merchant_end(&s.merchant, &id);
 
     let expected = MerchantEnded {
         subscription_id: id,
         merchant: s.merchant.clone(),
+        token: s.token.address.clone(),
+        amount_per_period: AMOUNT,
+        ledger,
         total_charged,
+        registry_updated: true,
+    };
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.client.address),
+        [expected.to_xdr(&s.env, &s.client.address)]
+    );
+}
+
+#[test]
+fn merchant_ended_event_ledger_matches_the_ledger_advanced_before_ending() {
+    let s = Setup::new();
+    let id = s.subscribe();
+    s.advance(9);
+    let captured = s.ledger();
+    s.client.merchant_end(&s.merchant, &id);
+
+    let expected = MerchantEnded {
+        subscription_id: id,
+        merchant: s.merchant.clone(),
+        ledger: captured,
+        total_charged: 0,
     };
     assert_eq!(
         s.env.events().all().filter_by_contract(&s.client.address),
@@ -234,18 +259,18 @@ fn merchant_end_prevents_subscriber_pause_and_resume() {
 }
 
 #[test]
-fn merchant_end_prevents_subscriber_cancel() {
+fn merchant_end_allows_subscriber_to_cancel_for_allowance_cleanup() {
     let s = Setup::new();
     let id = s.subscribe();
 
     // Merchant ends the subscription.
     s.client.merchant_end(&s.merchant, &id);
+    assert_eq!(s.sub(id).status, SubStatus::MerchantEnded);
 
-    // Subscriber cannot cancel a merchant-ended subscription.
-    expect_err(
-        s.client.try_cancel(&s.subscriber, &id),
-        Error::SubscriptionMerchantEnded,
-    );
+    // Subscriber CAN still cancel a merchant-ended subscription to clean up
+    // the allowance. The contract explicitly permits this transition.
+    s.client.cancel(&s.subscriber, &id);
+    assert_eq!(s.sub(id).status, SubStatus::Cancelled);
 }
 
 #[test]
