@@ -2,7 +2,8 @@ use soroban_sdk::{contracttype, Address, Env, Vec};
 
 use crate::{
     errors::Error,
-    types::{MerchantStats, RegistryStats, SubscriptionRecord, Writers},
+    types::{MerchantStats, RegistryStats, SubscriptionRecord, Writers, STATUS_ACTIVE,
+        STATUS_MERCHANT_ENDED},
 };
 
 use common::{
@@ -23,6 +24,8 @@ pub enum DataKey {
     /// Instance: contracts allowed to write.
     Writers,
     /// Persistent: aggregate counters. Kept out of instance storage so they
+    /// are not archived together with the instance's 30-day TTL, and can be
+    /// extended by `keep_alive` on their own.
     /// are not archived together with the instance's TTL.
     Stats,
     /// Persistent: one subscription's record.
@@ -34,6 +37,9 @@ pub enum DataKey {
     AllChunk(u32),
     /// Persistent: marks a plan id as counted.
     Plan(u64),
+    /// Persistent: ids of subscriptions whose last reported status is the
+    /// given status code, in the order they entered that status.
+    ByStatus(u32),
     /// Persistent: whether the subscription id's last reported status equals
     /// this status code. One constant-size entry per (status, id) pair,
     /// added and removed in O(1).
@@ -197,6 +203,31 @@ fn write_index_chunk(env: &Env, key: &DataKey, ids: &Vec<u64>) {
     bump_persistent(env, key);
 }
 
+/// Extend the TTL of the aggregate `Stats` counters if they exist. They are
+/// otherwise bumped only by a registration, plan count or update, so a quiet
+/// registry could archive them (issue #398).
+pub fn keep_stats_alive(env: &Env) {
+    let key = DataKey::Stats;
+    if env.storage().persistent().has(&key) {
+        bump_persistent(env, &key);
+    }
+}
+
+/// Extend the TTL of every `ByStatus` index that exists. Each status has its
+/// own key, so a status nobody transitions into or out of is otherwise only
+/// bumped while records still move (issue #398).
+pub fn keep_status_indexes_alive(env: &Env) {
+    for status in STATUS_ACTIVE..=STATUS_MERCHANT_ENDED {
+        let key = DataKey::ByStatus(status);
+        if env.storage().persistent().has(&key) {
+            bump_persistent(env, &key);
+        }
+    }
+}
+
+pub fn push_id(env: &Env, id: u64) {
+    let key = DataKey::AllSubscriptions;
+    let mut ids = read_all_ids(env);
 /// Append `id` to the registry-wide index at append position `position`.
 ///
 /// `position` is the 0-based count of ids already in the index, so chunk

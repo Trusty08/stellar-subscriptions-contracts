@@ -39,3 +39,4 @@ pub struct Plan {
     /// subscription contract on each successful subscribe with this plan ID.
     pub subscriber_count: u64,
 }
+}

@@ -326,7 +326,7 @@ fn get_allowance_status_shows_current_allowance() {
 #[test]
 fn get_allowance_status_with_zero_allowance() {
     let s = Setup::new();
-    let id = s.subscribe();
+    s.subscribe();
 
     // Manually set allowance to 0.
     s.token.approve(&s.subscriber, &s.client.address, &0, &(s.ledger() + 1000));
@@ -339,8 +339,8 @@ fn get_allowance_status_with_zero_allowance() {
 #[test]
 fn get_allowance_status_with_multiple_subscriptions() {
     let s = Setup::new();
-    let id1 = s.subscribe();
-    let id2 = s.subscribe();
+    s.subscribe();
+    s.subscribe();
 
     // Two subscriptions: outstanding cap is 2 * CAP.
     let (outstanding, _) = s.client.get_allowance_status(&s.subscriber, &s.token.address);
@@ -438,7 +438,9 @@ fn page_views_enforce_max_page_size() {
         &0,
     );
 
-    // limit == MAX_PAGE_SIZE succeeds for every page view.
+    // limit == MAX_PAGE_SIZE succeeds for the subscriber and merchant pages.
+    // The plan page takes a plan id, not a party address, and its limit
+    // boundaries are covered in plan_index.rs.
     assert_eq!(
         s.client
             .get_by_subscriber_page(&s.subscriber, &0, &MAX_PAGE_SIZE)
@@ -451,28 +453,17 @@ fn page_views_enforce_max_page_size() {
             .len(),
         1
     );
-    assert_eq!(
-        s.client
-            .get_by_plan_page(&s.merchant, &0, &MAX_PAGE_SIZE)
-            .len(),
-        1
-    );
 
     // limit == MAX_PAGE_SIZE + 1 is rejected.
     expect_err(
         s.client
             .try_get_by_subscriber_page(&s.subscriber, &0, &(MAX_PAGE_SIZE + 1)),
-        Error::InvalidLimit,
+        Error::PageTooLarge,
     );
     expect_err(
         s.client
             .try_get_by_merchant_page(&s.merchant, &0, &(MAX_PAGE_SIZE + 1)),
-        Error::InvalidLimit,
-    );
-    expect_err(
-        s.client
-            .try_get_by_plan_page(&s.merchant, &0, &(MAX_PAGE_SIZE + 1)),
-        Error::InvalidLimit,
+        Error::PageTooLarge,
     );
 
     // limit == 0 returns an empty vector, never an error.
@@ -481,7 +472,6 @@ fn page_views_enforce_max_page_size() {
         0
     );
     assert_eq!(s.client.get_by_merchant_page(&s.merchant, &0, &0).len(), 0);
-    assert_eq!(s.client.get_by_plan_page(&s.merchant, &0, &0).len(), 0);
 
     let _ = (a, b);
 }

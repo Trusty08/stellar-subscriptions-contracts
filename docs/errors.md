@@ -171,6 +171,14 @@ error. Quick-reference table:
 | 24 | `AlreadyConfigured` | A link (plan or registry) was already set. |
 | 25 | `PlanContractNotSet` | Non-zero `plan_id` but no plan contract has been linked. |
 | 26 | `RegistryUpdateFailed` | The linked registry rejected the update. |
+| 27 | `BatchTooLarge` | A batch holds more ids than `MAX_BATCH`. |
+| 28 | `SubscriptionMerchantEnded` | The merchant ended the subscription; no further charges allowed. |
+| 29 | `ListTooLarge` | A list query would return more than `MAX_LIST_SIZE` entries. |
+| 30 | `SubscriptionExpired` | The subscription's end ledger has passed. |
+| 31 | `InvalidExpiry` | End ledger is not in the future. |
+| 32 | `CapNotLowered` | `lower_cap` was given a cap that is not strictly lower. |
+| 33 | `TooManySubscriptions` | **CAP** — the subscriber already has the maximum number of open (non-final) subscriptions for this token. Cancel an existing subscription before subscribing again. |
+| 34 | `PageTooLarge` | A paginated query requested more entries than the maximum page size. |
 | 27 | `InvalidExpiry` | End ledger is not in the future. |
 | 28 | `SubscriptionExpired` | The subscription's end ledger has passed. |
 | 29 | `SubscriptionMerchantEnded` | The merchant ended the subscription; no further charges allowed. |
@@ -206,6 +214,9 @@ error. Quick-reference table:
 | 11 | `Overflow` | |
 | 12 | `AlreadyConfigured` | |
 | 13 | `RegistryUpdateFailed` | |
+| 14 | `InvalidPageSize` | A page size outside 1..=1000 was requested. |
+| 15 | `PlanAlreadyActive` | `reactivate_plan` on an already-active plan. |
+| 16 | `InvalidDescription` | A description longer than 256 bytes was given. |
 | 14 | `InvalidPageSize` | `limit` is 0 or greater than `MAX_PAGE_SIZE` (`get_active_plans_page` / `get_plans_by_merchant_page` only). |
 | 15 | `PlanAlreadyActive` | `reactivate_plan` on an already-active plan. |
 | 16 | `InvalidDescription` | Description is empty or longer than `MAX_DESCRIPTION_LEN` (256) bytes. |
@@ -225,9 +236,11 @@ error. Quick-reference table:
 | 7 | `SubscriptionNotFound` | |
 | 8 | `InvalidStatus` | Status discriminant out of range. |
 | 9 | `ChargedDecreased` | `total_charged` may only increase. |
-| 10 | `AlreadyFinal` | Cannot update a Cancelled or Exhausted subscription. |
+| 10 | `AlreadyFinal` | Cannot update a Cancelled, Exhausted or MerchantEnded subscription. |
 | 11 | `Overflow` | |
 | 12 | `PlanAlreadyRegistered` | |
+| 13 | `PageSizeTooLarge` | A paginated query requested more entries than the maximum page size. |
+| 14 | `NoOpUpdate` | An update changed neither `total_charged` nor `status`, so it was refused. |
 | 13 | `PageSizeTooLarge` | Superseded by `InvalidPageLimit`; kept only so existing error codes stay append-only. |
 | 14 | `InvalidPageLimit` | `limit` must be between 1 and `MAX_PAGE_SIZE` in a registry page view. |
 | 13 | `PageSizeTooLarge` | A paginated query requested more entries than the maximum page size. |

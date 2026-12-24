@@ -66,6 +66,7 @@ Each successful write emits exactly one event. A rejected call emits nothing.
 
 | Event | Emitted by | Data |
 |---|---|---|
+| `subscription_registered` | `register_subscription` | topics: `subscription_id`, `subscriber`, `merchant`; data: `token` |
 | `writers_set` | `set_writers` | topics: `subscription_contract`, `plan_contract` |
 | `subscription_registered` | `register_subscription` | topics: `subscription_id`, `subscriber`, `merchant` |
 | `subscription_updated` | `update_subscription` | topic: `subscription_id`; data: `total_charged`, `status` (new values) |
@@ -82,6 +83,18 @@ Indexers can follow these events instead of polling `get_stats`.
 | `set_writers(admin, subscription_contract, plan_contract)` | admin | Once. |
 | `register_plan(plan_id)` | plan contract | Each plan counted once. |
 | `register_subscription(subscription_id, subscriber, merchant, token)` | subscription contract | Starts Active. `token` is stored on the record. |
+| `update_subscription(subscription_id, total_charged, status)` | subscription contract | See rules below. A report that changes nothing is refused with `NoOpUpdate`. |
+| `get_stats() -> RegistryStats` | anyone | |
+| `get_merchant_stats(merchant) -> MerchantStats` | anyone | Zero-valued if never indexed. |
+| `get_subscription_record(subscription_id)` | anyone | |
+| `get_all_subscriptions() -> Vec<u64>` | anyone | Oldest first. |
+| `get_all_subscriptions_page(page, limit) -> Result<Vec<u64>, Error>` | anyone | Paginated, oldest first. |
+| `get_sub_records_by_merchant(merchant, start, limit) -> Result<Vec<SubscriptionRecord>, Error>` | anyone | One page of a merchant's records, oldest first. Empty if none or `start` is past the end. |
+| `get_all_subscriptions() -> Vec<u64>` | anyone | **Deprecated.** Oldest first. O(n): reads every id in one call. Prefer the paged form. |
+| `get_all_subscriptions_page(start, limit) -> Result<Vec<u64>, Error>` | anyone | Up to `limit` ids from index `start`, oldest first. `limit` ≤ `MAX_PAGE_SIZE` (100) or `PageSizeTooLarge`. |
+| `get_active_subscriptions() -> Vec<u64>` | anyone | Oldest first. |
+| `get_active_subscriptions_page(page, limit) -> Result<Vec<u64>, Error>` | anyone | Paginated, oldest first. |
+| `keep_alive()` | anyone | Extends the instance entry, `Stats`, every `ByStatus` index and `AllSubscriptions`. Does not cover records, merchant entries or plan marks. |
 | `update_subscription(subscription_id, total_charged, status)` | subscription contract | See rules below. |
 | `get_stats() -> RegistryStats` | anyone | Also the bound for walking the page views: repeat a page call until `start >= get_stats().total_subscriptions`. |
 | `get_merchant_stats(merchant) -> MerchantStats` | anyone | Zero-valued if never indexed. |
@@ -144,6 +157,10 @@ index can never reach a state the subscription contract could not:
 
 - `status` must be 0–4 (`InvalidStatus`);
 - `total_charged` never decreases (`ChargedDecreased`);
+- a Cancelled, Exhausted or MerchantEnded record never changes again (`AlreadyFinal`);
+- an update that changes neither `total_charged` nor `status` is refused
+  (`NoOpUpdate`), so nothing is recounted and no second
+  `subscription_updated` event is emitted for the same state;
 - a Cancelled or Exhausted record never changes again (`AlreadyFinal`). A MerchantEnded record may change exactly once more, to Cancelled, because the subscription contract lets a subscriber cancel a merchant-ended subscription to trigger the allowance clean-up; the registry mirrors that final status instead of refusing the report and drifting out of sync with the subscription contract;
 - `total_charged_volume` grows by exactly the increase, with checked
   arithmetic;
@@ -249,6 +266,8 @@ into the new registry. Code must never read the legacy vec keys again; the new
 | 10 | `AlreadyFinal` |
 | 11 | `Overflow` |
 | 12 | `PlanAlreadyRegistered` |
+| 13 | `PageSizeTooLarge` |
+| 14 | `NoOpUpdate` |
 | 13 | `PageSizeTooLarge` (superseded by `InvalidPageLimit`; kept so existing error codes stay append-only) |
 | 14 | `InvalidPageLimit` |
 

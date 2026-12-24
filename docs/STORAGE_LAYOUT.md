@@ -31,6 +31,8 @@ This document describes the complete storage layout for all three contracts in t
 | `MerchantChunk(Address, u32)` | `Vec<u64>` | Chunk `i` of one merchant's append-only id index, bucketed exactly like `AllChunk`. The registry never removes merchant ids. |
 | `StatusMember(u32, u64)` | `bool` | Whether the subscription id's last reported status equals the status code (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted, 4 MerchantEnded). One constant-size entry per (status, id) pair; set on `register_subscription` and moved by `update_subscription` in O(1). Read by `get_sub_records_by_status` and the Active page views. |
 | `Plan(u64)` | `bool` | Marks a plan ID as registered/counted (deduplication) |
+| `ByStatus(u32)` | `Vec<u64>` | Subscription IDs whose last reported status is the given code (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted, 4 MerchantEnded). Written by `register_subscription` and moved between entries by `update_subscription`. Read by `get_sub_records_by_status`. |
+| `ByMerchant(Address)` | `Vec<u64>` | Subscription IDs for this merchant, oldest first |
 | `MerchantStats(Address)` | `MerchantStats` | Per-merchant aggregate counters |
 | `KeepAliveCursor` | `u32` | Next `AllChunk` chunk for `keep_alive` to extend, so repeated calls cover every chunk |
 

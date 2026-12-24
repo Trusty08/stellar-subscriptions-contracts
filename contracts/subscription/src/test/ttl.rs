@@ -66,8 +66,9 @@ fn refresh_allowance_extends_each_subscription_persistent_ttl() {
     s.advance(2 * DAY);
     let before: std::vec::Vec<u32> = ids.iter().map(|&id| sub_ttl(&s, id)).collect();
 
-    s.client
-        .refresh_allowance(&s.subscriber, &s.token.address, &ids);
+    // allowance::sync reads every subscription of the subscriber, so each
+    // record's persistent TTL is extended by the call.
+    s.client.refresh_allowance(&s.subscriber, &s.token.address);
 
     for (i, &id) in ids.iter().enumerate() {
         let after = sub_ttl(&s, id);

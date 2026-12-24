@@ -846,6 +846,83 @@ fn active_pages_skip_windows_with_no_active_ids() {
     assert_eq!(walked, ids(s.client.get_active_subscriptions()));
 }
 
+fn ttl_of(s: &Setup, key: crate::storage::DataKey) -> u32 {
+    s.env.as_contract(&s.client.address, || {
+        s.env.storage().persistent().get_ttl(&key)
+    })
+}
+
+#[test]
+fn keep_alive_extends_the_stats_ttl() {
+    let s = Setup::new();
+    s.register(1);
+
+    advance_days(&s, 2);
+    let before = ttl_of(&s, crate::storage::DataKey::Stats);
+    s.client.keep_alive();
+    let after = ttl_of(&s, crate::storage::DataKey::Stats);
+
+    assert!(
+        after > before,
+        "keep_alive did not extend Stats ({before} -> {after})"
+    );
+}
+
+#[test]
+fn keep_alive_extends_each_status_index_ttl() {
+    let s = Setup::new();
+    for id in 1..=3u64 {
+        s.register(id);
+    }
+    s.client.update_subscription(&1, &0, &STATUS_PAUSED);
+    s.client.update_subscription(&2, &0, &STATUS_MERCHANT_ENDED);
+
+    advance_days(&s, 2);
+    let before = [
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_ACTIVE)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_PAUSED)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_MERCHANT_ENDED)),
+    ];
+    s.client.keep_alive();
+    let after = [
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_ACTIVE)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_PAUSED)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_MERCHANT_ENDED)),
+    ];
+    for (before, after) in before.iter().zip(after.iter()) {
+        assert!(
+            after > before,
+            "keep_alive did not extend a ByStatus index ({before} -> {after})"
+        );
+    }
+}
+
+#[test]
+fn keep_alive_leaves_records_and_merchant_entries_alone() {
+    // Documented gap: per-record and per-merchant keys have one entry each,
+    // so keep_alive cannot enumerate them within a transaction budget and
+    // deliberately does not try. Their TTLs must be unchanged by the call.
+    let s = Setup::new();
+    s.register(1);
+    s.client.update_subscription(&1, &50, &STATUS_ACTIVE);
+
+    advance_days(&s, 2);
+    let keys = [
+        crate::storage::DataKey::Record(1),
+        crate::storage::DataKey::MerchantStats(s.merchant.clone()),
+        crate::storage::DataKey::ByMerchant(s.merchant.clone()),
+    ];
+    let before: std::vec::Vec<u32> = keys.iter().map(|k| ttl_of(&s, k.clone())).collect();
+    s.client.keep_alive();
+    for (index, before) in before.iter().enumerate() {
+        let after = ttl_of(&s, keys[index].clone());
+        assert_eq!(
+            after, *before,
+            "keep_alive unexpectedly extended key #{index} ({before} -> {after})"
+        );
+    }
+}
+
 #[test]
 fn page_returns_the_requested_window_oldest_first() {
     let s = Setup::new();
@@ -917,6 +994,8 @@ fn status_listing_accepts_merchant_ended_and_rejects_unknown_status() {
     );
     expect_err(
         s.client
+            .try_get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &101),
+        Error::PageSizeTooLarge,
             .try_get_sub_records_by_status(&STATUS_ACTIVE, &0, &101),
         Error::InvalidPageLimit,
     );
@@ -969,6 +1048,25 @@ fn every_page_view_rejects_zero_and_oversized_limits_the_same_way() {
 }
 
 #[test]
+fn merchant_ended_ids_are_listed_by_their_status_index() {
+    let s = Setup::new();
+    s.register(1);
+    s.register(2);
+    s.client.update_subscription(&1, &0, &STATUS_MERCHANT_ENDED);
+
+    assert_eq!(
+        ids(s
+            .client
+            .get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &10)),
+        std::vec![1]
+    );
+    assert_eq!(
+        ids(s.client.get_sub_records_by_status(&STATUS_ACTIVE, &0, &10)),
+        std::vec![2]
+    );
+}
+
+#[test]
 fn page_size_above_the_maximum_is_rejected() {
     let s = Setup::new();
     s.register(1);
@@ -989,10 +1087,25 @@ fn page_size_above_the_maximum_is_rejected() {
 }
 
 /// The last invocation emitted exactly `expected` from the registry.
+///
+/// The test Env accumulates every event published so far, so the assertion
+/// targets the newest event for this contract: each registry entry point
+/// publishes exactly one event per successful call.
 fn assert_only_event<E: Event>(s: &Setup, expected: E) {
+    let emitted = s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .to_vec();
+    let latest = emitted.last();
     assert_eq!(
-        s.env.events().all().filter_by_contract(&s.client.address),
-        [expected.to_xdr(&s.env, &s.client.address)]
+        latest,
+        Some(&expected.to_xdr(&s.env, &s.client.address)),
+        "expected the last registry event to be {:?}, got {:?}",
+        expected.to_xdr(&s.env, &s.client.address),
+        latest
     );
 }
 
@@ -1006,6 +1119,24 @@ fn register_emits_subscription_registered() {
             subscription_id: 7,
             subscriber: s.subscriber.clone(),
             merchant: s.merchant.clone(),
+            token: s.token.clone(),
+        },
+    );
+}
+
+#[test]
+fn registered_event_carries_the_payment_token() {
+    let s = Setup::new();
+    let other_token = Address::generate(&s.env);
+    s.client
+        .register_subscription(&1, &s.subscriber, &s.merchant, &other_token);
+    assert_only_event(
+        &s,
+        SubscriptionRegistered {
+            subscription_id: 1,
+            subscriber: s.subscriber.clone(),
+            merchant: s.merchant.clone(),
+            token: other_token,
         },
     );
 }
@@ -1050,6 +1181,65 @@ fn update_emits_subscription_updated_with_new_values() {
 }
 
 #[test]
+fn an_update_that_changes_neither_total_nor_status_is_rejected() {
+    let s = Setup::new();
+    s.register(1);
+    s.client.update_subscription(&1, &100, &STATUS_ACTIVE);
+    let stats_before = s.stats();
+    let merchant_before = s.client.get_merchant_stats(&s.merchant);
+
+    expect_err(
+        s.client.try_update_subscription(&1, &100, &STATUS_ACTIVE),
+        Error::NoOpUpdate,
+    );
+
+    // Nothing was recounted or republished.
+    assert_eq!(s.stats(), stats_before);
+    assert_eq!(s.client.get_merchant_stats(&s.merchant), merchant_before);
+    assert_eq!(s.client.get_subscription_record(&1).total_charged, 100);
+    assert_eq!(
+        s.client.get_subscription_record(&1).status,
+        STATUS_ACTIVE
+    );
+}
+
+#[test]
+fn a_no_op_update_emits_no_events() {
+    let s = Setup::new();
+    s.register(7);
+    s.client.update_subscription(&7, &100, &STATUS_PAUSED);
+    let before = event_count(&s);
+    assert!(s
+        .client
+        .try_update_subscription(&7, &100, &STATUS_PAUSED)
+        .is_err());
+    assert_eq!(event_count(&s), before);
+}
+
+#[test]
+fn updates_that_change_only_the_total_or_only_the_status_are_accepted() {
+    let s = Setup::new();
+    s.register(1);
+    s.register(2);
+    // Same status, larger total: a real charge report.
+    s.client.update_subscription(&1, &100, &STATUS_ACTIVE);
+    // Same total, different status: a real lifecycle report.
+    s.client.update_subscription(&2, &0, &STATUS_MERCHANT_ENDED);
+
+    let stats = s.stats();
+    assert_eq!(stats.total_charged_volume, 100);
+    assert_eq!(stats.active_subscriptions, 1);
+    assert_eq!(
+        s.client.get_merchant_stats(&s.merchant),
+        MerchantStats {
+            subscriptions: 2,
+            active_subscriptions: 1,
+            total_charged_volume: 100,
+        }
+    );
+}
+
+#[test]
 #[allow(deprecated)]
 fn history_survives_a_quiet_period_when_kept_alive() {
     let s = Setup::new();
@@ -1076,10 +1266,31 @@ fn keep_alive_on_an_empty_registry_is_a_no_op() {
 fn rejected_writes_emit_no_events() {
     let s = Setup::new();
     s.register(7);
-    // A decreasing total is refused, so nothing is published.
+    // A decreasing total is refused, so nothing is published: the event count
+    // for this contract is unchanged by the rejected call.
     s.client.update_subscription(&7, &100, &STATUS_ACTIVE);
-    assert!(s.client.try_update_subscription(&7, &50, &STATUS_ACTIVE).is_err());
-    assert!(s.env.events().all().filter_by_contract(&s.client.address) == std::vec::Vec::new());
+    let before = event_count(&s);
+    assert!(s
+        .client
+        .try_update_subscription(&7, &50, &STATUS_ACTIVE)
+        .is_err());
+    assert_eq!(event_count(&s), before);
+    // A no-op report is refused the same way (issue #400).
+    assert!(s
+        .client
+        .try_update_subscription(&7, &100, &STATUS_ACTIVE)
+        .is_err());
+    assert_eq!(event_count(&s), before);
+}
+
+/// Number of events published by the registry contract so far.
+fn event_count(s: &Setup) -> usize {
+    s.env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .len()
 }
 
 #[test]

@@ -48,6 +48,13 @@ pub const MAX_DESCRIPTION_LEN: u32 = 256;
 // macro-generated, which is what's used here; the hand-written doc comments
 // below are kept for humans reading the source.
 #[allow(missing_docs)]
+#[contractclient(name = "RegistryClient")]
+pub trait RegistryInterface {
+    /// Count a plan created by this contract. Returns the registry's error
+    /// when it refuses, so a failed count surfaces as
+    /// `RegistryUpdateFailed` here.
+    fn register_plan(env: Env, plan_id: u64) -> Result<(), crate::Error>;
+}
 mod generated {
     use super::*;
 
@@ -558,6 +565,9 @@ mod test;
 
 #[cfg(test)]
 mod errors_json_test;
+
+#[cfg(test)]
+mod registry_integration_test;
 
 #[cfg(test)]
 mod version_test;

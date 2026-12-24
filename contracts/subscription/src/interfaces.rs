@@ -1,5 +1,10 @@
 //! Minimal interfaces to the plan and registry contracts, declared here so
 //! this crate depends on neither at build time.
+//!
+//! The return types mirror the other contracts' entry points: both report
+//! failures as `Result<_, Error>`, so a failed cross-contract call surfaces
+//! as `RegistryUpdateFailed` / `PlanNotFound` here instead of decoding as a
+//! success.
 
 use soroban_sdk::{contractclient, contracttype, Address, Env, String};
 
@@ -27,8 +32,8 @@ pub struct Plan {
 #[allow(dead_code)]
 #[contractclient(name = "PlanClient")]
 pub trait PlanInterface {
-    fn get_plan(env: Env, plan_id: u64) -> Plan;
-    fn increment_subscriber_count(env: Env, plan_id: u64);
+    fn get_plan(env: Env, plan_id: u64) -> Result<Plan, crate::Error>;
+    fn increment_subscriber_count(env: Env, plan_id: u64) -> Result<(), crate::Error>;
 }
 
 #[allow(dead_code)]
@@ -40,6 +45,11 @@ pub trait RegistryInterface {
         subscriber: Address,
         merchant: Address,
         token: Address,
-    );
-    fn update_subscription(env: Env, subscription_id: u64, total_charged: i128, status: u32);
+    ) -> Result<(), crate::Error>;
+    fn update_subscription(
+        env: Env,
+        subscription_id: u64,
+        total_charged: i128,
+        status: u32,
+    ) -> Result<(), crate::Error>;
 }

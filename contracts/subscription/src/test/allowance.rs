@@ -395,6 +395,7 @@ fn subscriber_can_cancel_a_merchant_ended_subscription_and_clean_up_the_allowanc
     // The merchant ends the subscription.
     s.client.merchant_end(&s.merchant, &id);
     assert_eq!(s.sub(id).status, SubStatus::MerchantEnded);
+    assert_eq!(s.sub(id).status, SubStatus::MerchantEnded);
 
     // The subscriber can still cancel it to trigger the allowance clean-up.
     let now = s.ledger();

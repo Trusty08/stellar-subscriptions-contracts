@@ -38,6 +38,9 @@ pub enum Error {
     /// kept so existing error decodes keep matching, since codes are
     /// append-only.
     PageSizeTooLarge = 13,
+    /// The update changed neither `total_charged` nor `status`, so it was
+    /// refused instead of counted and published again (issue #400).
+    NoOpUpdate = 14,
     /// Page limit must be between 1 and MAX_PAGE_SIZE.
     InvalidPageLimit = 14,
 }

@@ -435,13 +435,15 @@ fn full_three_contract_lifecycle_test() {
         .to_xdr(&s.env, &s.client.address)]
     );
 
-    // Assert SubscriptionRegistered event emitted by the registry contract
+    // Assert SubscriptionRegistered event emitted by the registry contract.
+    // The event carries the payment token (issue #399).
     assert_eq!(
         s.env.events().all().filter_by_contract(&index.address),
         [SubscriptionRegistered {
             subscription_id: sub_id,
             subscriber: s.subscriber.clone(),
             merchant: s.merchant.clone(),
+            token: s.token.address.clone(),
         }
         .to_xdr(&s.env, &index.address)]
     );

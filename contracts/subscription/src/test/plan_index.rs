@@ -21,11 +21,11 @@ fn create_plan(s: &Setup, plans: &PlanContractClient) -> u64 {
     plans.create_plan(
         &s.merchant,
         &String::from_str(&s.env, "Pro"),
-        &None,
         &s.token.address,
         &AMOUNT,
         &INTERVAL,
         &CAP,
+        &None,
     )
 }
 
@@ -173,10 +173,13 @@ fn exhausting_a_plan_subscription_removes_it_from_the_plan_index() {
     let active = subscribe_to(&s, plan);
     assert_eq!(s.client.count_by_plan(&plan), 2);
 
-    // Charge until the subscription is exhausted.
-    for _ in 0..CAP {
-        s.client.charge(&exhausted);
+    // Charge one period at a time until the cap is exhausted: CAP is
+    // twelve periods of AMOUNT, each separated by INTERVAL.
+    for _ in 0..(CAP / AMOUNT) {
+        s.client.charge(&s.merchant, &exhausted);
+        s.advance(INTERVAL);
     }
+    assert_eq!(s.sub(exhausted).status, crate::SubStatus::Exhausted);
 
     assert_eq!(s.client.count_by_plan(&plan), 1);
     let listed: std::vec::Vec<u64> = s
@@ -323,5 +326,9 @@ fn ad_hoc_subscriptions_do_not_affect_plan_subscriber_counts() {
     s.subscribe();
 
     assert_eq!(plans.get_plan_subscriber_count(&plan), 1);
-    assert_eq!(plans.get_plan_subscriber_count(&0), 0);
+    // Plan id 0 never exists, so the count is refused, not zero.
+    assert!(matches!(
+        plans.try_get_plan_subscriber_count(&0),
+        Err(Ok(plan::Error::PlanNotFound))
+    ));
 }

@@ -1,8 +1,8 @@
 //! charge_status names the reason a charge would be refused, and agrees with
 //! is_chargeable on whether it would succeed.
 
-use super::setup::{Setup, AMOUNT, INTERVAL};
-use crate::ChargeStatus;
+use super::setup::{expect_err, Setup, AMOUNT, INTERVAL};
+use crate::{ChargeStatus, Error};
 
 /// `Chargeable` exactly when `is_chargeable` is true.
 fn assert_agrees(s: &Setup, id: u64, status: ChargeStatus) {
@@ -75,6 +75,7 @@ fn expired_is_reported_once_expires_at_passes() {
         &AMOUNT,
         &INTERVAL,
         &(10 * AMOUNT),
+        &0,
         &expires_at,
     );
     s.advance(INTERVAL + 1);
@@ -97,6 +98,8 @@ fn merchant_ended_is_reported_before_the_merchant_identity_check() {
 
     // An unrelated caller must learn the subscription ended, not that they
     // are not its merchant: reporting NotMerchant would leak its existence.
-    let err = s.client.try_charge(&s.subscriber, &id).unwrap_err();
-    assert_eq!(err, crate::Error::SubscriptionMerchantEnded);
+    expect_err(
+        s.client.try_charge(&s.subscriber, &id),
+        Error::SubscriptionMerchantEnded,
+    );
 }
