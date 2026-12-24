@@ -41,12 +41,23 @@ pub use types::{
 
 use soroban_sdk::{contract, contractimpl, Address, Env, Vec};
 
-/// The registry contract's entry point.
-// `contract` generates an undocumentable registration shim from this struct.
+// `contract` and `contractimpl` each emit extra sibling items (a
+// registration shim, and — from `contractimpl` on the impl block below — an
+// undocumented companion `RegistryContractClient`) alongside the item
+// they're attached to. An `#[allow(missing_docs)]` on just the struct
+// doesn't cover those siblings, since they're new top-level items the macro
+// emits next to it, not descendants of it. A module-level `allow` covers
+// everything emitted lexically inside it, hand-written or macro-generated.
 #[allow(missing_docs)]
-#[contract]
-pub struct RegistryContract;
+mod generated {
+    use super::*;
 
+    /// The registry contract's entry point.
+    #[contract]
+    pub struct RegistryContract;
+
+    #[contractimpl]
+    impl RegistryContract {
 /// Reject a page `limit` outside `1..=MAX_PAGE_SIZE`.
 fn check_page_limit(limit: u32) -> Result<(), Error> {
     if limit == 0 || limit > MAX_PAGE_SIZE {
@@ -521,7 +532,10 @@ impl RegistryContract {
         }
         Ok(out)
     }
+    }
 }
+
+pub use generated::{RegistryContract, RegistryContractClient};
 
 #[cfg(test)]
 mod test;

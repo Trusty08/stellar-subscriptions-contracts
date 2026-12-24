@@ -10,6 +10,8 @@
 
 mod errors;
 #[cfg(test)]
+mod registry_failure_test;
+#[cfg(test)]
 mod registry_integration_test;
 mod storage;
 mod types;
@@ -36,23 +38,30 @@ pub const MAX_PAGE_SIZE: u32 = 50;
 /// Longest accepted plan description, in bytes.
 pub const MAX_DESCRIPTION_LEN: u32 = 256;
 
-/// The one registry call this contract makes.
-// `contractclient` generates an undocumentable companion client type from
-// this trait; the trait's own items are still documented below.
+// `contractclient`, `contractevent`, `contract` and `contractimpl` each emit
+// extra sibling items (companion clients, topic/publish machinery,
+// registration shims) alongside the item they're attached to. An
+// `#[allow(missing_docs)]` on just that item doesn't cover those siblings,
+// since they're new top-level items the macro emits next to it, not
+// descendants of it — so the warnings showed up anyway. A module-level
+// `allow` does cover everything emitted lexically inside it, hand-written or
+// macro-generated, which is what's used here; the hand-written doc comments
+// below are kept for humans reading the source.
 #[allow(missing_docs)]
-#[contractclient(name = "RegistryClient")]
-pub trait RegistryInterface {
-    /// Count a plan created by this contract.
-    fn register_plan(env: Env, plan_id: u64);
-}
+mod generated {
+    use super::*;
 
-/// A merchant published a plan.
-// `contractevent` generates undocumentable topic/publish machinery from this
-// struct; its own fields are still documented below.
-#[allow(missing_docs)]
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PlanCreated {
+    /// The one registry call this contract makes.
+    #[contractclient(name = "RegistryClient")]
+    pub trait RegistryInterface {
+        /// Count a plan created by this contract.
+        fn register_plan(env: Env, plan_id: u64);
+    }
+
+    /// A merchant published a plan.
+    #[contractevent]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct PlanCreated {
     /// Id of the plan that was created.
     #[topic]
     pub plan_id: u64,
@@ -76,8 +85,6 @@ pub struct PlanCreated {
 }
 
 /// A merchant re-enabled a deactivated plan.
-// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
-#[allow(missing_docs)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanReactivated {
@@ -90,8 +97,6 @@ pub struct PlanReactivated {
 }
 
 /// A merchant withdrew a plan from new subscriptions.
-// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
-#[allow(missing_docs)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanDeactivated {
@@ -104,8 +109,6 @@ pub struct PlanDeactivated {
 }
 
 /// A merchant set, changed, or cleared a plan's description.
-// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
-#[allow(missing_docs)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanDescriptionUpdated {
@@ -120,8 +123,6 @@ pub struct PlanDescriptionUpdated {
 }
 
 /// The plan contract's entry point.
-// `contract` generates an undocumentable registration shim from this struct.
-#[allow(missing_docs)]
 #[contract]
 pub struct PlanContract;
 
@@ -246,6 +247,12 @@ impl PlanContract {
 
     /// Replace a plan's description. Requires the signature of the merchant
     /// who created the plan. Pass `None` to clear it.
+    ///
+    /// # Deprecated
+    ///
+    /// Duplicate of [`Self::update_plan_description`], kept only so existing
+    /// callers don't break. Use `update_plan_description` instead.
+    #[deprecated(note = "use update_plan_description instead")]
     pub fn set_plan_description(
         env: Env,
         merchant: Address,
@@ -255,7 +262,8 @@ impl PlanContract {
         Self::update_plan_description(env, merchant, plan_id, description)
     }
 
-    /// Alias of [`Self::set_plan_description`].
+    /// Replace a plan's description. Requires the signature of the merchant
+    /// who created the plan. Pass `None` to clear it.
     pub fn update_plan_description(
         env: Env,
         merchant: Address,
@@ -521,7 +529,13 @@ impl PlanContract {
         }
         Ok(out)
     }
+    }
 }
+
+pub use generated::{
+    PlanContract, PlanContractClient, PlanCreated, PlanDeactivated, PlanDescriptionUpdated,
+    PlanReactivated, RegistryClient, RegistryInterface,
+};
 
 #[cfg(test)]
 mod test;
