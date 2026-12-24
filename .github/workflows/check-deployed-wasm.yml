@@ -1,0 +1,36 @@
+name: Check deployed wasm
+
+# Confirms the wasm hashes recorded in DEPLOYMENTS.md still match what is
+# actually live on Testnet, by fetching each contract's deployed code and
+# hashing it. Catches silent drift between the deployment record and
+# reality (e.g. an undocumented redeploy, or a stale record).
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  STELLAR_CLI_VERSION: "22.8.1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config libssl-dev
+
+      - name: Install Stellar CLI
+        run: cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION"
+
+      - name: Compare DEPLOYMENTS.md hashes against live wasm
+        run: ./scripts/check-deployed-wasm.sh
+        env:
+          NETWORK: testnet

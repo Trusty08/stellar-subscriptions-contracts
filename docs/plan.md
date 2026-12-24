@@ -48,19 +48,28 @@ counter only — it is not decremented on cancellation or expiry.
 | `deactivate_plan(merchant, plan_id)` | **the plan's merchant** | Stops new subscriptions; reversible via `reactivate_plan`. |
 | `reactivate_plan(merchant, plan_id)` | **the plan's merchant** | Re-enables a deactivated plan, keeping its ID. |
 | `create_plan(merchant, name, token, amount_per_period, interval_ledgers, default_cap, description) -> u64` | **merchant** | Active immediately. `description` is `Option<String>`; if `Some`, it must be 1..=`MAX_DESCRIPTION_LEN` bytes. Counted in the registry if linked. |
-| `set_plan_description(merchant, plan_id, description)` | **the plan's merchant** | Replaces the description (`None` clears it). Emits `plan_description_updated`. Same byte limit as `create_plan`. |
+| `update_plan_description(merchant, plan_id, description)` | **the plan's merchant** | Replaces the description (`None` clears it). Emits `plan_description_updated`. Same byte limit as `create_plan`. `set_plan_description` is a deprecated alias of this. |
 | `deactivate_plan(merchant, plan_id)` | **the plan's merchant** | Irreversible. |
 | `get_plan(plan_id) -> Plan` | none | |
 | `get_plan_subscriber_count(plan_id) -> u64` | none | Returns `Plan.subscriber_count`; 0 for unknown plans. |
+| `version() -> u32` | none | Contract version, bumped on each incompatible change. |
+| `create_plan(merchant, name, token, amount_per_period, interval_ledgers, default_cap, description) -> u64` | **merchant** | Active immediately. `description` is `Option<String>`; if `Some`, it must be 1..=`MAX_DESCRIPTION_LEN` bytes (`InvalidDescription` otherwise). Counted in the registry if linked (`RegistryUpdateFailed` if the registry call fails). |
+| `update_plan_description(merchant, plan_id, description)` | **the plan's merchant** | Replaces the description (`None` clears it). Emits `plan_description_updated`. Same byte limit as `create_plan`. |
+| `set_plan_description(merchant, plan_id, description)` | **the plan's merchant** | **Deprecated** alias of `update_plan_description`; forwards to it unchanged. |
+| `get_plan_subscriber_count(plan_id) -> u64` | none | Returns `Plan.subscriber_count`; fails with `PlanNotFound` for an unknown plan id. |
+| `increment_subscriber_count(plan_id)` | **none** — callable by anyone; intended to be called by the linked subscription contract on every successful `subscribe` that names this plan. | Increments `Plan.subscriber_count`. Fails with `Overflow` on wraparound, `PlanNotFound` for an unknown plan id. |
+| `deactivate_plan(merchant, plan_id)` | **the plan's merchant** | Stops new subscriptions; reversible via `reactivate_plan`. Fails with `PlanAlreadyInactive` if already inactive. |
+| `reactivate_plan(merchant, plan_id)` | **the plan's merchant** | Re-enables a deactivated plan, keeping its ID. Fails with `PlanAlreadyActive` if already active. |
+| `get_plan(plan_id) -> Plan` | none | Fails with `PlanNotFound` for an unknown plan id. |
 | `get_plans_by_merchant(merchant) -> Vec<Plan>` | none | Active and inactive, oldest first. |
-| `get_plans_by_merchant_page(merchant, start, limit) -> Vec<Plan>` | none | Paginated variant of `get_plans_by_merchant`. |
+| `get_plans_by_merchant_page(merchant, start, limit) -> Vec<Plan>` | none | Paginated variant of `get_plans_by_merchant`. Fails with `InvalidPageSize` if `limit` is 0 or greater than `MAX_PAGE_SIZE`. |
 | `get_active_plans_by_merchant(merchant) -> Vec<Plan>` | none | Only active plans, oldest first. |
-| `get_active_plans() -> Vec<Plan>` | none | Oldest first. **Deprecated** in favour of `get_active_plans_page`. |
-| `get_active_plans_page(start, limit) -> Vec<Plan>` | none | Paginated active plans, oldest first. |
-| `get_plans_by_token(token, offset, limit) -> Vec<Plan>` | none | Oldest first. If `offset >= len`, returns an **empty vec** (not an error); see below. |
-| `get_active_plans() -> Vec<Plan>` | none | Oldest first. |
+| `get_active_plans() -> Vec<Plan>` | none | Oldest first. **Deprecated** in favour of `get_active_plans_page`; reads and filters every plan, which exceeds the per-transaction instruction budget at scale. |
+| `get_active_plans_page(start, limit) -> Vec<Plan>` | none | Paginated active plans, oldest first. Fails with `InvalidPageSize` if `limit` is 0 or greater than `MAX_PAGE_SIZE`. |
+| `get_plan_count(token) -> u32` | none | Count of plans billed in `token` (active and inactive). |
+| `get_plans_by_token(token, offset, limit) -> Vec<Plan>` | none | Oldest first. If `offset >= len`, returns an **empty vec** (not an error); see below. `limit == 0` also returns an empty vec, not `InvalidPageSize` — this differs from the other paginated views; see below. |
 | `get_registry() -> Option<Address>` | none | |
-| `get_admin() -> Address` | none | |
+| `get_admin() -> Address` | none | Fails with `NotInitialized` before `initialize` has been called. |
 
 ### `get_plans_by_token` pagination
 
@@ -70,6 +79,12 @@ an error: the call returns an empty `Vec`. Callers that need to distinguish
 "no plans exist for this token" from "offset is past the end" should first
 call `get_plans_by_merchant` (or an indexer) to learn the total count, or
 simply stop paging when an empty page is returned.
+
+Unlike `get_active_plans_page` and `get_plans_by_merchant_page`, a `limit` of
+`0` is **not** rejected with `InvalidPageSize` here — it also returns an
+empty `Vec`. An oversized `limit` (greater than `MAX_PAGE_SIZE`) is likewise
+not rejected; it is simply clamped to however many entries remain from
+`offset` onward.
 
 ## Plans by token
 
@@ -182,11 +197,11 @@ in the plan crate's tests.
 | 11 | `Overflow` | |
 | 12 | `AlreadyConfigured` | Registry already linked, or a plan already exists. |
 | 13 | `RegistryUpdateFailed` | The linked registry refused to count the plan. |
-| 14 | `PlanAlreadyActive` | `reactivate_plan` called on an active plan. |
-| 15 | `InvalidPageSize` | `limit` is 0 or greater than `MAX_PAGE_SIZE`. |
-| 15 | `InvalidDescription` | Description is empty or longer than `MAX_DESCRIPTION_LEN` (256) bytes. |
+| 14 | `InvalidPageSize` | `limit` is 0 or greater than `MAX_PAGE_SIZE` (`get_active_plans_page` / `get_plans_by_merchant_page` only — `get_plans_by_token` never returns this; see `docs/plan.md`'s pagination section above). |
+| 15 | `PlanAlreadyActive` | `reactivate_plan` called on an already-active plan. |
+| 16 | `InvalidDescription` | Description is empty or longer than `MAX_DESCRIPTION_LEN` (256) bytes. |
 
-Codes are append-only. (14 is reserved.)
+Codes are append-only.
 
 ## Limits
 
@@ -195,8 +210,6 @@ per-transaction instruction budget for large catalogues. Prefer the paginated
 queries (`get_active_plans_page`, `get_plans_by_merchant_page`) with a `limit`
 of at most `MAX_PAGE_SIZE`. For bulk listings, serve them from an indexer
 reading `plan_created` / `plan_deactivated` / `plan_reactivated` events.
-`get_active_plans` walks every plan ever created. For large catalogues, serve
-listings from an indexer reading `plan_created` / `plan_deactivated` events.
 
 `MAX_DESCRIPTION_LEN` is **256 bytes**. Descriptions are stored as UTF-8 and
 the limit is measured in bytes, not characters.

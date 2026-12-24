@@ -532,6 +532,7 @@ fn full_three_contract_lifecycle_test() {
     assert_eq!(stats_after_charge2.total_charged_volume, 2 * AMOUNT);
 
     // 6. Cancel
+    let cancel_ledger = s.ledger();
     s.client.cancel(&s.subscriber, &sub_id);
 
     // Assert Cancelled event from subscription contract
@@ -540,10 +541,13 @@ fn full_three_contract_lifecycle_test() {
         [Cancelled {
             subscription_id: sub_id,
             subscriber: s.subscriber.clone(),
-            merchant: s.merchant.clone(),
             token: s.token.address.clone(),
+            amount_per_period: AMOUNT,
+            ledger: cancel_ledger,
             total_charged: 2 * AMOUNT,
             unused_cap: CAP - 2 * AMOUNT,
+            allowance_updated: true,
+            registry_updated: true,
         }
         .to_xdr(&s.env, &s.client.address)]
     );
@@ -600,4 +604,135 @@ fn full_three_contract_lifecycle_test() {
     assert_eq!(s.balance(&s.merchant), 2 * AMOUNT);
     assert_eq!(s.balance(&s.subscriber), super::setup::START_BALANCE - 2 * AMOUNT);
     assert_eq!(s.allowance(), 0);
+}
+
+#[test]
+fn mirrored_plan_decodes_a_real_plan_with_description_and_subscriber_count_after_two_subscriptions(
+) {
+    use soroban_sdk::{xdr::ScVal, TryFromVal, Val};
+
+    use crate::interfaces::Plan as Mirror;
+
+    let l = linked();
+    let desc = String::from_str(&l.s.env, "Enterprise plan with priority support");
+    let plan_id = l.plans.create_plan(
+        &l.s.merchant,
+        &String::from_str(&l.s.env, "Enterprise"),
+        &l.s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &CAP,
+        &Some(desc.clone()),
+    );
+
+    // Two real subscriptions against the same plan, each going through the
+    // full subscribe flow (which itself decodes the plan via the mirrored
+    // `interfaces::Plan`, in `check_plan`), so `subscriber_count` is really
+    // incremented twice by the subscription contract, not hand-set.
+    l.subscribe_to(plan_id, CAP);
+    l.subscribe_to(plan_id, CAP);
+
+    // The plan contract's own view, fetched through its real client.
+    let from_contract = l.plans.get_plan(&plan_id);
+    assert_eq!(from_contract.description, Some(desc.clone()));
+    assert_eq!(from_contract.subscriber_count, 2);
+
+    // Round-trip that exact real value through the mirrored `Plan` type the
+    // same way the subscription contract's own cross-contract calls decode
+    // it, and assert every field agrees -- not just the two this issue
+    // names, so a field added to one side only and missed on the other
+    // would fail here too.
+    let val = Val::try_from_val(&l.s.env, &from_contract).unwrap();
+    let xdr = ScVal::try_from_val(&l.s.env, &val).unwrap();
+    let back = Val::try_from_val(&l.s.env, &xdr).unwrap();
+    let mirror = Mirror::try_from_val(&l.s.env, &back).unwrap();
+
+    assert_eq!(mirror.id, from_contract.id);
+    assert_eq!(mirror.merchant, from_contract.merchant);
+    assert_eq!(mirror.name, from_contract.name);
+    assert_eq!(mirror.token, from_contract.token);
+    assert_eq!(mirror.amount_per_period, from_contract.amount_per_period);
+    assert_eq!(mirror.interval_ledgers, from_contract.interval_ledgers);
+    assert_eq!(mirror.default_cap, from_contract.default_cap);
+    assert_eq!(mirror.active, from_contract.active);
+    assert_eq!(mirror.created_at, from_contract.created_at);
+    assert_eq!(mirror.description, from_contract.description);
+    assert_eq!(mirror.description, Some(desc));
+    assert_eq!(mirror.subscriber_count, from_contract.subscriber_count);
+    assert_eq!(mirror.subscriber_count, 2);
+}
+
+#[test]
+fn changing_a_plans_description_does_not_break_subscribe_matching_on_original_terms() {
+    let l = linked();
+    let plan_id = l.create_plan();
+
+    l.plans.update_plan_description(
+        &l.s.merchant,
+        &plan_id,
+        &Some(String::from_str(&l.s.env, "Now with more detail")),
+    );
+
+    // `check_plan` only compares financial terms, so a subscribe using the
+    // plan's original terms must still succeed after its description
+    // changed underneath it.
+    let id = l.subscribe_to(plan_id, CAP);
+    assert_eq!(l.s.sub(id).plan_id, plan_id);
+}
+
+#[test]
+fn changing_a_plans_description_does_not_break_associate_plan_matching() {
+    let l = linked();
+    let plan_id = l.create_plan();
+
+    l.plans.update_plan_description(
+        &l.s.merchant,
+        &plan_id,
+        &Some(String::from_str(&l.s.env, "Now with more detail")),
+    );
+
+    // A plan-less subscription, created with the same financial terms the
+    // plan was created with, must still associate correctly after the
+    // plan's description changed -- `associate_plan` reuses `check_plan`,
+    // which never looks at `description`.
+    let id = l.s.client.subscribe(
+        &l.s.subscriber,
+        &l.s.merchant,
+        &l.s.token.address,
+        &AMOUNT,
+        &INTERVAL,
+        &CAP,
+        &0,
+        &0,
+    );
+    l.s.client.associate_plan(&l.s.subscriber, &id, &plan_id);
+    assert_eq!(l.s.sub(id).plan_id, plan_id);
+}
+
+#[test]
+fn subscribing_to_a_plan_works_again_after_it_is_reactivated() {
+    let l = linked();
+    let plan_id = l.create_plan();
+
+    l.plans.deactivate_plan(&l.s.merchant, &plan_id);
+    expect_err(
+        l.s.client.try_subscribe(
+            &l.s.subscriber,
+            &l.s.merchant,
+            &l.s.token.address,
+            &AMOUNT,
+            &INTERVAL,
+            &CAP,
+            &plan_id,
+            &0,
+        ),
+        Error::PlanInactive,
+    );
+
+    l.plans.reactivate_plan(&l.s.merchant, &plan_id);
+    assert!(l.plans.get_plan(&plan_id).active);
+
+    // The plan is really usable again, not just marked active in name only.
+    let id = l.subscribe_to(plan_id, CAP);
+    assert_eq!(l.s.sub(id).plan_id, plan_id);
 }

@@ -39,9 +39,6 @@ echo "    Contract:     ${SUBSCRIPTION_CONTRACT_ID}"
 echo "    Subscriber:   ${DEMO_SUBSCRIBER}"
 echo "    Plan:         ${DEMO_PLAN_ID}"
 echo "    Subscription: ${SUBSCRIPTION_ID}"
-echo "    Contract:        ${SUBSCRIPTION_CONTRACT_ID}"
-echo "    Subscriber:      ${DEMO_SUBSCRIBER}"
-echo "    Subscription ID: ${SUBSCRIPTION_ID}"
 echo
 echo "Expected: the subscription is revoked and the contract emits a"
 echo "          cancellation event. No further charges will be accepted."
@@ -74,7 +71,6 @@ CHARGE_OUTPUT="$(
     -- \
     charge \
     --merchant "${DEMO_MERCHANT}" \
-    --subscriber "${DEMO_SUBSCRIBER}" \
     --subscription_id "${SUBSCRIPTION_ID}" 2>&1
 )"
 CHARGE_STATUS=$?

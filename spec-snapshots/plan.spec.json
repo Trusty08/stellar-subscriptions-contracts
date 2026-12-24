@@ -1,0 +1,4 @@
+{
+  "__PLACEHOLDER_NOT_YET_SEEDED__": true,
+  "note": "This is not a real spec snapshot. A human with real build tooling must run 'make wasm && ./scripts/check-contract-spec.sh --update' and commit the real output of 'stellar contract info interface --wasm target/wasm32v1-none/release/plan.wasm --output json' here. See spec-snapshots/README.md."
+}

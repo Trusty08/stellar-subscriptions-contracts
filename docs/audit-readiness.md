@@ -112,8 +112,19 @@ renames or removes an entry point (see the PR template checklist).
 
 Additions since v0.1.0 that the auth table above also covers: `subscribe_until`
 (expiry), `batch_charge` / `batch_charge_soft`, `merchant_end` (merchant can end
-a subscription; final), and `cancel_all`. The `.github/workflows/audit-readiness.yml`
-check warns on pull requests that add a `pub fn` without touching this file.
+a subscription; final), and `cancel_all`.
+
+The `audit-readiness` workflow compares the exported contract specs for
+`subscription`, `plan`, and `registry` between the pull request's base and head.
+This catches entry points regardless of which source file defines them and does
+not mistake ordinary public helper functions for contract entry points. If an
+exported spec changes, this document must also be updated to describe the
+auditor-relevant interface change.
+
+If a spec change does not require an audit-readiness documentation change, a
+maintainer may apply the `audit-readiness-approved` pull request label to
+override the check. Request the label in the pull request with a brief
+justification; it records an explicit review rather than silently bypassing CI.
 
 **Not refreshed here:** the "Commit under review" row and the deployed ids still
 point at the older Testnet deployment (see [DEPLOYMENTS.md](../DEPLOYMENTS.md));

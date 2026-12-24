@@ -6,7 +6,7 @@ This document describes the complete storage layout for all three contracts in t
 
 | Contract | Instance Keys | Persistent Keys |
 |----------|--------------|-----------------|
-| **registry** | Admin, Writers | Stats, Record(u64), AllSubscriptions, Plan(u64) |
+| **registry** | Admin, Writers | Stats, Record(u64), AllChunk(u32), MerchantChunk(Address, u32), StatusMember(u32, u64), Plan(u64), MerchantStats(Address) |
 | **subscription** | Admin, NextId, PlanContract, Registry | Sub(u64), BySubscriber(Address), ByMerchant(Address) |
 | **plan** | Admin, NextId, Registry | Plan(u64), ByMerchant(Address), AllPlans |
 
@@ -20,17 +20,19 @@ This document describes the complete storage layout for all three contracts in t
 |-----|------|-------------|
 | `Admin` | `Address` | Contract administrator |
 | `Writers` | `Writers` | Contracts authorized to write (plan, subscription) |
-| `Stats` | `RegistryStats` | Aggregate counters (total subscriptions, plans, etc.) |
 
 ### Persistent Storage
 
 | Key | Type | Description |
 |-----|------|-------------|
+| `Stats` | `RegistryStats` | Aggregate counters (total subscriptions, plans, etc.). Kept out of instance storage so a quiet registry does not lose its counters with the instance entry. |
 | `Record(u64)` | `SubscriptionRecord` | Individual subscription record by ID |
-| `AllSubscriptions` | `Vec<u64>` | Ordered list of all subscription IDs (oldest first) |
+| `AllChunk(u32)` | `Vec<u64>` | Chunk `i` of the registry-wide append-only id index: the ids whose append positions are `[i * INDEX_CHUNK, (i + 1) * INDEX_CHUNK)`. Every chunk except the last is always full, so each entry stays a bounded size (128 ids). |
+| `MerchantChunk(Address, u32)` | `Vec<u64>` | Chunk `i` of one merchant's append-only id index, bucketed exactly like `AllChunk`. The registry never removes merchant ids. |
+| `StatusMember(u32, u64)` | `bool` | Whether the subscription id's last reported status equals the status code (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted, 4 MerchantEnded). One constant-size entry per (status, id) pair; set on `register_subscription` and moved by `update_subscription` in O(1). Read by `get_sub_records_by_status` and the Active page views. |
 | `Plan(u64)` | `bool` | Marks a plan ID as registered/counted (deduplication) |
-| `ByStatus(u32)` | `Vec<u64>` | Subscription IDs whose last reported status is the given code (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted). Written by `register_subscription` and moved between entries by `update_subscription`. Read by `get_subscription_records_by_status`. |
-| `ByMerchant(Address)` | `Vec<u64>` | Subscription IDs for this merchant, oldest first |
+| `MerchantStats(Address)` | `MerchantStats` | Per-merchant aggregate counters |
+| `KeepAliveCursor` | `u32` | Next `AllChunk` chunk for `keep_alive` to extend, so repeated calls cover every chunk |
 
 ### Collision Analysis
 
@@ -104,7 +106,7 @@ Each contract has its own storage namespace (keyed by contract address). Keys fr
 
 ### Discriminant Uniqueness Within Contract
 All `DataKey` enums use Rust's default discriminant assignment (0, 1, 2...). Within each contract:
-- Registry: 7 variants (Admin=0, Writers=1, Stats=2, Record=3, AllSubscriptions=4, Plan=5, ByMerchant=6)
+- Registry: 10 variants (Admin=0, Writers=1, Stats=2, Record=3, AllChunk=4, Plan=5, StatusMember=6, MerchantStats=7, MerchantChunk=8, KeepAliveCursor=9)
 - Subscription: 7 variants (Admin=0, NextId=1, Sub=2, BySubscriber=3, ByMerchant=4, PlanContract=5, Registry=6)
 - Plan: 6 variants (Admin=0, NextId=1, Plan=2, ByMerchant=3, AllPlans=4, Registry=5)
 
@@ -119,6 +121,18 @@ When upgrading contracts:
 2. **Never remove variants** — existing data would become unreadable
 3. **Only append new variants** at the end of the enum
 4. Instance and persistent storage TTLs are extended on every write via `bump_instance` / `bump_persistent`
+
+### Registry layout change (#397)
+
+The registry's legacy single-vector entries (`AllSubscriptions`,
+`ByStatus(u32)`, `ByMerchant(Address)`) were replaced by the chunked and keyed
+entries listed above, so no single registry entry grows with the number of
+subscriptions. This is an intentional storage-layout break, not an append: the
+legacy keys are abandoned and never read again, and a deployed registry is
+migrated by deploying the new wasm and rebuilding the index from the
+subscription contract's calls/events (re-link writers before the first record,
+or replay register/update calls). See [registry.md](registry.md) for the
+migration plan.
 
 ---
 
@@ -135,8 +149,12 @@ When upgrading contracts:
 
 ### Registry
 - `Record(id)` — single u64
-- `AllSubscriptions` — static
+- `AllChunk(chunk)` — single u32 chunk index
+- `MerchantChunk(addr, chunk)` — Address (32 bytes) plus u32 chunk index
+- `StatusMember(status, id)` — u32 status code plus u64 id
 - `Plan(plan_id)` — single u64
+- `MerchantStats(addr)` — Address (32 bytes)
+- `Stats`, `KeepAliveCursor` — static
 
 ### Subscription
 - `Sub(id)` — single u64

@@ -10,6 +10,11 @@ use common::{
     PERSISTENT_LIFETIME_THRESHOLD,
 };
 
+/// Chunk entries extended by a single `keep_indexes_alive` call. Repeated
+/// calls advance the stored cursor, so every chunk is eventually covered even
+/// for a registry with more chunks than one window.
+const KEEP_ALIVE_CHUNK_WINDOW: u32 = 64;
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
@@ -17,24 +22,30 @@ pub enum DataKey {
     Admin,
     /// Instance: contracts allowed to write.
     Writers,
-    /// Persistent: aggregate counters. Kept out of instance storage so it
-    /// has its own TTL and is not tied to the instance's 30-day bump.
     /// Persistent: aggregate counters. Kept out of instance storage so they
-    /// are not archived together with the instance's 30-day TTL.
+    /// are not archived together with the instance's TTL.
     Stats,
     /// Persistent: one subscription's record.
     Record(u64),
-    /// Persistent: every registered subscription id, oldest first.
-    AllSubscriptions,
+    /// Persistent: chunk `i` of the registry-wide append-only id index.
+    /// Chunk `i` holds the ids whose append positions are
+    /// `[i * INDEX_CHUNK, (i + 1) * INDEX_CHUNK)`; every chunk except the
+    /// last is always full, so each entry stays a bounded size.
+    AllChunk(u32),
     /// Persistent: marks a plan id as counted.
     Plan(u64),
-    /// Persistent: ids of subscriptions whose last reported status is the
-    /// given status code, in the order they entered that status.
-    ByStatus(u32),
-    /// Instance: per-merchant counters.
+    /// Persistent: whether the subscription id's last reported status equals
+    /// this status code. One constant-size entry per (status, id) pair,
+    /// added and removed in O(1).
+    StatusMember(u32, u64),
+    /// Persistent: per-merchant counters.
     MerchantStats(Address),
-    /// Persistent: ids of a merchant's subscriptions, oldest first.
-    ByMerchant(Address),
+    /// Persistent: chunk `i` of one merchant's append-only id index, bucketed
+    /// exactly like `AllChunk` but scoped to the merchant. The registry never
+    /// removes merchant ids, so these chunks are append-only too.
+    MerchantChunk(Address, u32),
+    /// Persistent: next chunk to extend when `keep_indexes_alive` runs.
+    KeepAliveCursor,
 }
 
 pub fn bump_instance(env: &Env) {
@@ -136,70 +147,106 @@ pub fn write_record(env: &Env, record: &SubscriptionRecord) {
     bump_persistent(env, &key);
 }
 
-pub fn read_all_ids(env: &Env) -> Vec<u64> {
-    let key = DataKey::AllSubscriptions;
-    match env.storage().persistent().get(&key) {
+/// Split an append position of a chunked index into its `(chunk, offset)`
+/// pair. Positions come from u64 counters while chunk indexes are u32
+/// storage keys, so the division runs in u64 and the narrowing is checked.
+pub fn chunk_position(position: u64) -> Result<(u32, u32), Error> {
+    let divisor = u64::from(crate::INDEX_CHUNK);
+    let chunk = u32::try_from(position / divisor).map_err(|_| Error::Overflow)?;
+    let offset = u32::try_from(position % divisor).map_err(|_| Error::Overflow)?;
+    Ok((chunk, offset))
+}
+
+/// Number of chunk entries an append-only index of `total` ids occupies.
+fn chunk_count(total: u64) -> Result<u32, Error> {
+    let divisor = u64::from(crate::INDEX_CHUNK);
+    let count = total
+        .checked_add(divisor - 1)
+        .ok_or(Error::Overflow)?
+        / divisor;
+    u32::try_from(count).map_err(|_| Error::Overflow)
+}
+
+/// Number of registry-wide chunk entries, derived from the total subscription
+/// counter.
+pub fn all_chunk_count(env: &Env) -> Result<u32, Error> {
+    chunk_count(read_stats(env).total_subscriptions)
+}
+
+/// Number of one merchant's chunk entries, derived from that merchant's
+/// subscription counter.
+pub fn merchant_chunk_count(env: &Env, merchant: &Address) -> Result<u32, Error> {
+    chunk_count(read_merchant_stats(env, merchant).subscriptions)
+}
+
+/// Read one chunk of a chunked id index. A chunk that was never written reads
+/// as empty, and only an entry that exists gets its TTL extended.
+pub fn read_index_chunk(env: &Env, key: &DataKey) -> Vec<u64> {
+    let ids: Option<Vec<u64>> = env.storage().persistent().get(key);
+    match ids {
         Some(ids) => {
-            bump_persistent(env, &key);
+            bump_persistent(env, key);
             ids
         }
         None => Vec::new(env),
     }
 }
 
-/// Extend the TTL of the `AllSubscriptions` vec if it exists. It is otherwise
-/// only bumped by `register_subscription`, so a registry that goes quiet could
-/// archive the whole history.
-pub fn keep_all_subscriptions_alive(env: &Env) {
-    let key = DataKey::AllSubscriptions;
-    if env.storage().persistent().has(&key) {
-        bump_persistent(env, &key);
-    }
+fn write_index_chunk(env: &Env, key: &DataKey, ids: &Vec<u64>) {
+    env.storage().persistent().set(key, ids);
+    bump_persistent(env, key);
 }
 
-pub fn push_id(env: &Env, id: u64) {
-    let key = DataKey::AllSubscriptions;
-    let mut ids = read_all_ids(env);
+/// Append `id` to the registry-wide index at append position `position`.
+///
+/// `position` is the 0-based count of ids already in the index, so chunk
+/// `position / INDEX_CHUNK` receives the id at offset
+/// `position % INDEX_CHUNK` and every chunk except the last stays full.
+pub fn append_all_id(env: &Env, position: u64, id: u64) -> Result<(), Error> {
+    let (chunk, _) = chunk_position(position)?;
+    let key = DataKey::AllChunk(chunk);
+    let mut ids = read_index_chunk(env, &key);
     ids.push_back(id);
-    env.storage().persistent().set(&key, &ids);
+    write_index_chunk(env, &key, &ids);
+    Ok(())
+}
+
+/// Append `id` to `merchant`'s index at that merchant's append position
+/// `position`, bucketed exactly like [`append_all_id`].
+pub fn append_merchant_id(
+    env: &Env,
+    merchant: &Address,
+    position: u64,
+    id: u64,
+) -> Result<(), Error> {
+    let (chunk, _) = chunk_position(position)?;
+    let key = DataKey::MerchantChunk(merchant.clone(), chunk);
+    let mut ids = read_index_chunk(env, &key);
+    ids.push_back(id);
+    write_index_chunk(env, &key, &ids);
+    Ok(())
+}
+
+/// Record that `id`'s last reported status is `status`.
+pub fn set_status_member(env: &Env, status: u32, id: u64) {
+    let key = DataKey::StatusMember(status, id);
+    env.storage().persistent().set(&key, &true);
     bump_persistent(env, &key);
 }
 
-/// Ids of subscriptions currently recorded with `status`.
-pub fn read_ids_by_status(env: &Env, status: u32) -> Vec<u64> {
-    let key = DataKey::ByStatus(status);
-    match env.storage().persistent().get(&key) {
-        Some(ids) => {
-            bump_persistent(env, &key);
-            ids
-        }
-        None => Vec::new(env),
-    }
+/// Forget a recorded status for `id`. Removing an entry that was never set is
+/// a no-op, so a transition never has to read the old membership first.
+pub fn remove_status_member(env: &Env, status: u32, id: u64) {
+    env.storage().persistent().remove(&DataKey::StatusMember(status, id));
 }
 
-fn write_ids_by_status(env: &Env, status: u32, ids: &Vec<u64>) {
-    let key = DataKey::ByStatus(status);
-    env.storage().persistent().set(&key, ids);
-    bump_persistent(env, &key);
-}
-
-/// Add `id` to the index for `status`.
-pub fn push_status_id(env: &Env, status: u32, id: u64) {
-    let mut ids = read_ids_by_status(env, status);
-    ids.push_back(id);
-    write_ids_by_status(env, status, &ids);
-}
-
-/// Remove `id` from the index for `status`, if present.
-pub fn remove_status_id(env: &Env, status: u32, id: u64) {
-    let ids = read_ids_by_status(env, status);
-    let mut kept = Vec::new(env);
-    for existing in ids.iter() {
-        if existing != id {
-            kept.push_back(existing);
-        }
-    }
-    write_ids_by_status(env, status, &kept);
+/// Whether `id`'s last reported status is `status`. A membership read needs
+/// no TTL bump of its own because it never resurrects archived history: the
+/// chunk and record entries a page walks are the ones that carry the data.
+pub fn has_status_member(env: &Env, status: u32, id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DataKey::StatusMember(status, id))
 }
 
 /// Mark a plan as counted. Returns false if it already was.
@@ -213,27 +260,37 @@ pub fn mark_plan(env: &Env, plan_id: u64) -> bool {
     true
 }
 
-/// Append a subscription id to its merchant's index.
-pub fn push_merchant_id(env: &Env, merchant: &Address, id: u64) {
-    let key = DataKey::ByMerchant(merchant.clone());
-    let mut ids: Vec<u64> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    ids.push_back(id);
-    env.storage().persistent().set(&key, &ids);
-    bump_persistent(env, &key);
-}
-
-/// Every subscription id for a merchant, oldest first.
-pub fn read_merchant_ids(env: &Env, merchant: &Address) -> Vec<u64> {
-    let key = DataKey::ByMerchant(merchant.clone());
-    match env.storage().persistent().get(&key) {
-        Some(ids) => {
-            bump_persistent(env, &key);
-            ids
-        }
-        None => Vec::new(env),
+/// Extend the TTL of the aggregate `Stats` entry and of a bounded window of
+/// the registry-wide chunk entries, advancing the stored cursor so repeated
+/// calls eventually cover every chunk. Chunks past the end of the index, and
+/// a registry with no subscriptions at all, are left untouched.
+///
+/// Merchant chunk entries and records are bumped whenever a page or a write
+/// touches them, so a quiet merchant's pages keep its history alive.
+pub fn keep_indexes_alive(env: &Env) {
+    let stats = read_stats(env);
+    let Ok(chunks) = chunk_count(stats.total_subscriptions) else {
+        return;
+    };
+    if chunks == 0 {
+        return;
     }
+    let cursor_key = DataKey::KeepAliveCursor;
+    let stored: Option<u32> = env.storage().persistent().get(&cursor_key);
+    let mut cursor = stored.unwrap_or(0);
+    if cursor >= chunks {
+        cursor = 0;
+    }
+    let end = cursor
+        .saturating_add(KEEP_ALIVE_CHUNK_WINDOW)
+        .min(chunks);
+    for chunk in cursor..end {
+        let key = DataKey::AllChunk(chunk);
+        if env.storage().persistent().has(&key) {
+            bump_persistent(env, &key);
+        }
+    }
+    let next = if end >= chunks { 0 } else { end };
+    env.storage().persistent().set(&cursor_key, &next);
+    bump_persistent(env, &cursor_key);
 }

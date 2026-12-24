@@ -14,7 +14,24 @@
 #   MERCHANT_END  a charge after merchant_end                      -> #28
 #   EXPIRY        a charge after a subscribe_until expiry          -> #30
 #
-# Usage:  ./scripts/verify-testnet.sh        (after DEMO=1 ./scripts/deploy.sh)
+# Usage:
+#   ./scripts/verify-testnet.sh                     (after DEMO=1 ./scripts/deploy.sh)
+#   ./scripts/verify-testnet.sh --json              emit one JSON object per check
+#   ./scripts/verify-testnet.sh --cleanup           cancel all subscriptions this run opened
+#   ./scripts/verify-testnet.sh --json --cleanup    both
+#
+# --json  Prints a JSON array to stdout (human text goes to stderr).
+#         Each element has the shape:
+#           { "check": "...", "status": "ok"|"fail", "detail": "..." }
+#         The final summary element has shape:
+#           { "summary": true, "passed": N, "failed": N }
+#         The script still exits non-zero when any check fails.
+#
+# --cleanup  After all checks, cancel every subscription that this invocation
+#            opened and left in a non-final state.  Subscriptions that the
+#            test already cancelled or exhausted are skipped.
+#            Partial failures are reported but do not alter the exit code
+#            (cleanup is best-effort).
 #
 # CI: the keepalive workflow writes .deployments/testnet.env from committed
 # public contract ids plus GitHub Actions secrets (or throwaway identities),
@@ -30,6 +47,24 @@
 # Successful calls are real transactions; their explorer links are printed.
 
 set -uo pipefail
+
+# ---------------------------------------------------------------------------
+# Flag parsing
+# ---------------------------------------------------------------------------
+JSON_MODE=false
+CLEANUP_MODE=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --json)    JSON_MODE=true ;;
+    --cleanup) CLEANUP_MODE=true ;;
+    *)
+      echo "error: unknown argument '$arg'" >&2
+      echo "Usage: $0 [--json] [--cleanup]" >&2
+      exit 1
+      ;;
+  esac
+done
 
 NETWORK="${NETWORK:-testnet}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -70,6 +105,47 @@ PASSED=0
 FAILED=0
 LAST_OUT=""
 
+# Tracks every subscription id opened by this run so --cleanup can cancel them.
+OPENED_IDS=()
+
+# ---------------------------------------------------------------------------
+# JSON helpers
+# ---------------------------------------------------------------------------
+
+# Buffer of JSON result objects accumulated during the run.
+_JSON_RESULTS=()
+
+# Escape a string for safe embedding inside a JSON double-quoted value.
+json_escape() {
+  python3 -c "import json,sys; print(json.dumps(sys.argv[1]))" "$1"
+}
+
+# Append one result object to the buffer.
+# Usage: json_append_result <ok|fail> <check_label> <detail>
+json_append_result() {
+  local status="$1" label="$2" detail="$3"
+  local lj dj
+  lj="$(json_escape "$label")"
+  dj="$(json_escape "$detail")"
+  _JSON_RESULTS+=("{\"check\":$lj,\"status\":\"$status\",\"detail\":$dj}")
+}
+
+# Print the full JSON array (results + summary) to stdout.
+json_flush() {
+  local sep=""
+  printf '[\n'
+  for obj in "${_JSON_RESULTS[@]}"; do
+    printf '%s  %s\n' "$sep" "$obj"
+    sep=","
+  done
+  printf '%s  {"summary":true,"passed":%d,"failed":%d}\n' "$sep" "$PASSED" "$FAILED"
+  printf ']\n'
+}
+
+# ---------------------------------------------------------------------------
+# Core helpers
+# ---------------------------------------------------------------------------
+
 invoke() { # invoke <identity> <contract> <fn> [args...]
   local source="$1" id="$2"
   shift 2
@@ -85,25 +161,44 @@ view() { # view <fn> [args...]
     --network "$NETWORK" -- "$@" 2>/dev/null
 }
 
-record() { # record <ok|fail> <message>
+# Human-readable record helper (always goes to stdout for the human path,
+# and to stderr when --json is active so it doesn't contaminate the JSON).
+record() { # record <ok|fail> <message> [detail]
+  local result="$1" msg="$2" detail="${3:-}"
   if [[ "$1" == ok ]]; then
     PASSED=$((PASSED + 1))
-    echo "  ok    $2"
+    if $JSON_MODE; then
+      echo "  ok    $msg" >&2
+      json_append_result "ok" "$msg" "$detail"
+    else
+      echo "  ok    $msg"
+    fi
   else
     FAILED=$((FAILED + 1))
-    echo "  FAIL  $2"
+    if $JSON_MODE; then
+      echo "  FAIL  $msg" >&2
+      json_append_result "fail" "$msg" "$detail"
+    else
+      echo "  FAIL  $msg"
+    fi
   fi
 }
 
 expect_ok() { # expect_ok <label> <identity> <fn> [args...]
   local label="$1"
   shift
+  local explorer_link=""
   if LAST_OUT="$(sub "$@")"; then
-    record ok "$label"
-    grep -o 'https://stellar.expert/explorer/[a-z]*/tx/[0-9a-f]*' <<<"$LAST_OUT" | sed 's/^/          /' | tail -1
+    explorer_link="$(grep -o 'https://stellar.expert/explorer/[a-z]*/tx/[0-9a-f]*' <<<"$LAST_OUT" | tail -1 || true)"
+    record ok "$label" "${explorer_link}"
+    if ! $JSON_MODE; then
+      [[ -n "$explorer_link" ]] && echo "          $explorer_link"
+    fi
   else
-    record fail "$label (call failed)"
-    sed 's/^/          /' <<<"$LAST_OUT" | tail -3
+    record fail "$label (call failed)" "$(echo "$LAST_OUT" | tail -3)"
+    if ! $JSON_MODE; then
+      sed 's/^/          /' <<<"$LAST_OUT" | tail -3
+    fi
   fi
 }
 
@@ -111,12 +206,14 @@ expect_reject() { # expect_reject <code> <label> <identity> <fn> [args...]
   local code="$1" label="$2"
   shift 2
   if LAST_OUT="$(sub "$@")"; then
-    record fail "$label (call SUCCEEDED; the invariant is broken)"
+    record fail "$label (call SUCCEEDED; the invariant is broken)" ""
   elif grep -q "Error(Contract, #$code)" <<<"$LAST_OUT"; then
-    record ok "$label -> rejected with contract error #$code"
+    record ok "$label -> rejected with contract error #$code" "error=#$code"
   else
-    record fail "$label (rejected, but not with #$code)"
-    sed 's/^/          /' <<<"$LAST_OUT" | tail -3
+    record fail "$label (rejected, but not with #$code)" "$(echo "$LAST_OUT" | tail -3)"
+    if ! $JSON_MODE; then
+      sed 's/^/          /' <<<"$LAST_OUT" | tail -3
+    fi
   fi
 }
 
@@ -129,7 +226,10 @@ new_subscription() { # new_subscription <interval> <cap>  -> prints the id
     echo "$out" >&2
     exit 1
   }
-  tail -n 1 <<<"$out" | tr -d '"'
+  local id
+  id="$(tail -n 1 <<<"$out" | tr -d '"')"
+  OPENED_IDS+=("$id")
+  echo "$id"
 }
 
 field() { # field <id> <json-key>
@@ -139,15 +239,30 @@ field() { # field <id> <json-key>
 
 charge() { sub "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$1"; }
 
-echo "Network:      $NETWORK"
-echo "Subscription: $SUBSCRIPTION_CONTRACT_ID"
-echo "Merchant:     $DEMO_MERCHANT"
-echo "Subscriber:   $DEMO_SUBSCRIBER"
+# ---------------------------------------------------------------------------
+# Human-readable header (goes to stderr when --json so stdout stays clean)
+# ---------------------------------------------------------------------------
+_hdr() {
+  if $JSON_MODE; then
+    echo "$*" >&2
+  else
+    echo "$*"
+  fi
+}
 
-echo
-echo "== INTERVAL, pause and REVOCATION (interval 100,000 ledgers, cap 3 charges)"
+_hdr "Network:      $NETWORK"
+_hdr "Subscription: $SUBSCRIPTION_CONTRACT_ID"
+_hdr "Merchant:     $DEMO_MERCHANT"
+_hdr "Subscriber:   $DEMO_SUBSCRIBER"
+
+# ---------------------------------------------------------------------------
+# Test suite
+# ---------------------------------------------------------------------------
+
+_hdr ""
+_hdr "== INTERVAL, pause and REVOCATION (interval 100,000 ledgers, cap 3 charges)"
 A="$(new_subscription 100000 $((3 * PERIOD)))"
-echo "  subscription #$A created"
+_hdr "  subscription #$A created"
 expect_ok "first charge succeeds" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$A"
 expect_reject 11 "INTERVAL: second charge in the same interval" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$A"
 expect_ok "subscriber pauses" "$SUBSCRIBER_ID" pause --subscriber "$DEMO_SUBSCRIBER" --subscription_id "$A"
@@ -161,52 +276,52 @@ expect_reject 14 "REVOCATION: resume after cancel" "$SUBSCRIBER_ID" resume --sub
 expect_reject 14 "REVOCATION: pause after cancel" "$SUBSCRIBER_ID" pause --subscriber "$DEMO_SUBSCRIBER" --subscription_id "$A"
 expect_reject 14 "REVOCATION: cancel twice" "$SUBSCRIBER_ID" cancel --subscriber "$DEMO_SUBSCRIBER" --subscription_id "$A"
 status="$(field "$A" status)"
-[[ "$status" == 2 ]] && record ok "status is Cancelled (2)" || record fail "status is $status, expected 2"
+[[ "$status" == 2 ]] && record ok "status is Cancelled (2)" "status=$status" || record fail "status is $status, expected 2" "status=$status"
 charged="$(field "$A" total_charged)"
-[[ "$charged" == "$PERIOD" ]] && record ok "total charged is exactly one period" || record fail "total charged is $charged"
+[[ "$charged" == "$PERIOD" ]] && record ok "total charged is exactly one period" "total_charged=$charged" || record fail "total charged is $charged" "total_charged=$charged"
 
-echo
-echo "== CAP (interval 1 ledger, cap 2.5 charges)"
+_hdr ""
+_hdr "== CAP (interval 1 ledger, cap 2.5 charges)"
 B="$(new_subscription 1 $((PERIOD * 5 / 2)))"
-echo "  subscription #$B created"
+_hdr "  subscription #$B created"
 expect_ok "charge 1 of 2" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$B"
 sleep 8
 expect_ok "charge 2 of 2" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$B"
 sleep 8
 expect_reject 12 "CAP: a third charge would pass the cap" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$B"
 left="$(view remaining_cap --subscription_id "$B" | tr -d '"')"
-[[ "$left" == $((PERIOD / 2)) ]] && record ok "0.5 XLM of cap is left and can never be charged" || record fail "remaining cap is $left"
+[[ "$left" == $((PERIOD / 2)) ]] && record ok "0.5 XLM of cap is left and can never be charged" "remaining_cap=$left" || record fail "remaining cap is $left" "remaining_cap=$left"
 chargeable="$(view is_chargeable --subscription_id "$B")"
-[[ "$chargeable" == false ]] && record ok "is_chargeable agrees: false" || record fail "is_chargeable says $chargeable"
+[[ "$chargeable" == false ]] && record ok "is_chargeable agrees: false" "is_chargeable=false" || record fail "is_chargeable says $chargeable" "is_chargeable=$chargeable"
 expect_ok "subscriber cancels the leftover" "$SUBSCRIBER_ID" cancel --subscriber "$DEMO_SUBSCRIBER" --subscription_id "$B"
 
-echo
-echo "== BATCH_CHARGE (3 subscriptions, interval 100,000 ledgers, one batch_charge call)"
+_hdr ""
+_hdr "== BATCH_CHARGE (3 subscriptions, interval 100,000 ledgers, one batch_charge call)"
 BA="$(new_subscription 100000 $((3 * PERIOD)))"
 BB="$(new_subscription 100000 $((3 * PERIOD)))"
 BC="$(new_subscription 100000 $((3 * PERIOD)))"
-echo "  subscriptions #$BA #$BB #$BC created"
+_hdr "  subscriptions #$BA #$BB #$BC created"
 expect_ok "batch_charge of 3 subscriptions" "$MERCHANT_ID" batch_charge --merchant "$DEMO_MERCHANT" --ids "[$BA,$BB,$BC]"
 for id in "$BA" "$BB" "$BC"; do
   charged="$(field "$id" total_charged)"
-  [[ "$charged" == "$PERIOD" ]] && record ok "#$id charged exactly one period by the batch" || record fail "#$id total charged is $charged, expected $PERIOD"
+  [[ "$charged" == "$PERIOD" ]] && record ok "#$id charged exactly one period by the batch" "total_charged=$charged" || record fail "#$id total charged is $charged, expected $PERIOD" "total_charged=$charged"
 done
 for id in "$BA" "$BB" "$BC"; do
   expect_ok "subscriber cancels #$id" "$SUBSCRIBER_ID" cancel --subscriber "$DEMO_SUBSCRIBER" --subscription_id "$id"
 done
 
-echo
-echo "== MERCHANT_END (charge must fail after the merchant ends a subscription)"
+_hdr ""
+_hdr "== MERCHANT_END (charge must fail after the merchant ends a subscription)"
 # Error code 28 is SubscriptionMerchantEnded (see contracts/subscription/src/errors.rs).
 M="$(new_subscription 100000 $((3 * PERIOD)))"
-echo "  subscription #$M created"
+_hdr "  subscription #$M created"
 expect_ok "merchant ends the subscription" "$MERCHANT_ID" merchant_end --merchant "$DEMO_MERCHANT" --subscription_id "$M"
 expect_reject 28 "MERCHANT_END: charge after merchant_end" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$M"
 status="$(field "$M" status)"
-[[ "$status" == 4 ]] && record ok "status is MerchantEnded (4)" || record fail "status is $status, expected 4"
+[[ "$status" == 4 ]] && record ok "status is MerchantEnded (4)" "status=$status" || record fail "status is $status, expected 4" "status=$status"
 
-echo
-echo "== EXPIRY (subscribe_until, charge must fail with SubscriptionExpired after expires_at)"
+_hdr ""
+_hdr "== EXPIRY (subscribe_until, charge must fail with SubscriptionExpired after expires_at)"
 # Error code 30 is SubscriptionExpired (see contracts/subscription/src/errors.rs);
 # 28 is SubscriptionMerchantEnded.
 RPC_URL="${RPC_URL:-https://soroban-testnet.stellar.org}"
@@ -220,11 +335,51 @@ E="$(sub "$SUBSCRIBER_ID" subscribe_until \
   --subscriber "$DEMO_SUBSCRIBER" --merchant "$DEMO_MERCHANT" --token "$DEMO_TOKEN" \
   --amount_per_period "$PERIOD" --interval_ledgers 1 --total_cap $((3 * PERIOD)) \
   --plan_id 0 --expires_at "$EXPIRES_AT" | tail -n 1 | tr -d '"')"
-echo "  subscription #$E created, expires at ledger $EXPIRES_AT"
+OPENED_IDS+=("$E")
+_hdr "  subscription #$E created, expires at ledger $EXPIRES_AT"
 expect_ok "charge before expiry succeeds" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$E"
 while [[ "$(current_ledger)" -lt "$EXPIRES_AT" ]]; do sleep 5; done
 expect_reject 30 "EXPIRY: charge after expires_at" "$MERCHANT_ID" charge --merchant "$DEMO_MERCHANT" --subscription_id "$E"
 
-echo
-echo "Result: $PASSED passed, $FAILED failed"
+# ---------------------------------------------------------------------------
+# --cleanup: cancel any subscription this run opened that is still open
+# ---------------------------------------------------------------------------
+if $CLEANUP_MODE; then
+  _hdr ""
+  _hdr "== CLEANUP (cancelling subscriptions opened by this run)"
+  CLEANUP_OK=0
+  CLEANUP_SKIP=0
+  CLEANUP_FAIL=0
+
+  for id in "${OPENED_IDS[@]}"; do
+    # Fetch current status; skip if already in a final state (Cancelled=2,
+    # Exhausted=3, MerchantEnded=4, Expired=5).
+    sub_status="$(field "$id" status 2>/dev/null || echo "unknown")"
+    if [[ "$sub_status" == 2 || "$sub_status" == 3 || "$sub_status" == 4 || "$sub_status" == 5 ]]; then
+      _hdr "  skip  #$id already final (status=$sub_status)"
+      CLEANUP_SKIP=$((CLEANUP_SKIP + 1))
+      continue
+    fi
+
+    if sub "$SUBSCRIBER_ID" cancel --subscriber "$DEMO_SUBSCRIBER" --subscription_id "$id" > /dev/null 2>&1; then
+      _hdr "  ok    #$id cancelled"
+      CLEANUP_OK=$((CLEANUP_OK + 1))
+    else
+      _hdr "  FAIL  #$id could not be cancelled (status=$sub_status)"
+      CLEANUP_FAIL=$((CLEANUP_FAIL + 1))
+    fi
+  done
+  _hdr "  cleanup: cancelled=$CLEANUP_OK skipped=$CLEANUP_SKIP failed=$CLEANUP_FAIL"
+fi
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+_hdr ""
+_hdr "Result: $PASSED passed, $FAILED failed"
+
+if $JSON_MODE; then
+  json_flush
+fi
+
 [[ "$FAILED" -eq 0 ]]

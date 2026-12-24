@@ -22,6 +22,16 @@ pub const VERSION: u32 = 1;
 /// Largest `limit` accepted by the paginated listing functions.
 pub const MAX_PAGE_SIZE: u32 = 100;
 
+/// Number of subscription ids held by one chunk entry of the registry's
+/// append-only id indexes.
+///
+/// A persistent ledger entry is capped by the network's maximum entry size,
+/// and each `u64` id costs roughly 16 bytes as an XDR `ScVec` element, so 128
+/// ids serialize to about 2 KB of entry value plus key and framing overhead —
+/// far below the cap, while a full page (`MAX_PAGE_SIZE` = 100 ids) is served
+/// from one or two chunk entries.
+pub const INDEX_CHUNK: u32 = 128;
+
 pub use errors::Error;
 pub use events::{SubscriptionRegistered, SubscriptionUpdated, WritersSet};
 pub use types::{
@@ -31,11 +41,90 @@ pub use types::{
 
 use soroban_sdk::{contract, contractimpl, Address, Env, Vec};
 
-/// The registry contract's entry point.
-// `contract` generates an undocumentable registration shim from this struct.
+// `contract` and `contractimpl` each emit extra sibling items (a
+// registration shim, and — from `contractimpl` on the impl block below — an
+// undocumented companion `RegistryContractClient`) alongside the item
+// they're attached to. An `#[allow(missing_docs)]` on just the struct
+// doesn't cover those siblings, since they're new top-level items the macro
+// emits next to it, not descendants of it. A module-level `allow` covers
+// everything emitted lexically inside it, hand-written or macro-generated.
 #[allow(missing_docs)]
-#[contract]
-pub struct RegistryContract;
+mod generated {
+    use super::*;
+
+    /// The registry contract's entry point.
+    #[contract]
+    pub struct RegistryContract;
+
+    #[contractimpl]
+    impl RegistryContract {
+/// Reject a page `limit` outside `1..=MAX_PAGE_SIZE`.
+fn check_page_limit(limit: u32) -> Result<(), Error> {
+    if limit == 0 || limit > MAX_PAGE_SIZE {
+        return Err(Error::InvalidPageLimit);
+    }
+    Ok(())
+}
+
+/// Ids stored in one append-only chunk index, over the window of append
+/// positions `[start, start + limit)` clipped to `total`.
+///
+/// `key_for` maps a chunk index to that index's storage key, so the same
+/// walker serves the registry-wide chunks and a merchant's chunks. Chunks are
+/// read one at a time and each chunk in the window is read at most once, so
+/// the call costs at most two chunk reads for any page.
+fn window_ids<F>(
+    env: &Env,
+    total: u64,
+    chunks: u32,
+    start: u32,
+    limit: u32,
+    key_for: F,
+) -> Result<Vec<u64>, Error>
+where
+    F: Fn(u32) -> storage::DataKey,
+{
+    let end = u64::from(start).saturating_add(u64::from(limit)).min(total);
+    let mut out = Vec::new(env);
+    let mut position = u64::from(start);
+    while position < end {
+        let (chunk, offset) = storage::chunk_position(position)?;
+        if chunk >= chunks {
+            break;
+        }
+        let ids = storage::read_index_chunk(env, &key_for(chunk));
+        let mut index = offset;
+        while index < INDEX_CHUNK && position < end {
+            if let Some(id) = ids.get(index) {
+                out.push_back(id);
+            }
+            position += 1;
+            index += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Ids whose last reported status is `status`, found inside the registered-id
+/// window `[start, start + limit)`.
+fn page_ids_by_status(env: &Env, status: u32, start: u32, limit: u32) -> Result<Vec<u64>, Error> {
+    let stats = storage::read_stats(env);
+    let ids = window_ids(
+        env,
+        stats.total_subscriptions,
+        storage::all_chunk_count(env)?,
+        start,
+        limit,
+        storage::DataKey::AllChunk,
+    )?;
+    let mut out = Vec::new(env);
+    for id in ids.iter() {
+        if storage::has_status_member(env, status, id) {
+            out.push_back(id);
+        }
+    }
+    Ok(out)
+}
 
 #[contractimpl]
 impl RegistryContract {
@@ -132,11 +221,21 @@ impl RegistryContract {
                 status: STATUS_ACTIVE,
             },
         );
-        storage::push_id(&env, subscription_id);
-        storage::push_status_id(&env, STATUS_ACTIVE, subscription_id);
-        storage::push_merchant_id(&env, &merchant, subscription_id);
+        // The append position of the new id is the counter value before it is
+        // incremented, so chunk = position / INDEX_CHUNK lands the id in the
+        // first chunk with room left and every earlier chunk stays full.
+        let stats = storage::read_stats(&env);
+        storage::append_all_id(&env, stats.total_subscriptions, subscription_id)?;
+        let merchant_stats = storage::read_merchant_stats(&env, &merchant);
+        storage::append_merchant_id(
+            &env,
+            &merchant,
+            merchant_stats.subscriptions,
+            subscription_id,
+        )?;
+        storage::set_status_member(&env, STATUS_ACTIVE, subscription_id);
 
-        let mut stats = storage::read_stats(&env);
+        let mut stats = stats;
         stats.total_subscriptions = stats
             .total_subscriptions
             .checked_add(1)
@@ -147,7 +246,7 @@ impl RegistryContract {
             .ok_or(Error::Overflow)?;
         storage::write_stats(&env, &stats);
 
-        let mut merchant_stats = storage::read_merchant_stats(&env, &merchant);
+        let mut merchant_stats = merchant_stats;
         merchant_stats.subscriptions = merchant_stats
             .subscriptions
             .checked_add(1)
@@ -172,8 +271,12 @@ impl RegistryContract {
     /// subscription contract may call this.
     ///
     /// Mirrors the subscription contract's own rules so the index cannot
-    /// drift into an impossible state: `total_charged` never decreases and a
-    /// Cancelled or Exhausted subscription never changes again.
+    /// drift into an impossible state: `total_charged` never decreases, a
+    /// Cancelled or Exhausted subscription never changes again, and a
+    /// MerchantEnded subscription may move exactly once more, to Cancelled.
+    /// The subscription contract lets a subscriber cancel a merchant-ended
+    /// subscription (so they can trigger the allowance clean-up), and the
+    /// registry must record that final status rather than refuse it and drift.
     pub fn update_subscription(
         env: Env,
         subscription_id: u64,
@@ -187,7 +290,13 @@ impl RegistryContract {
             return Err(Error::InvalidStatus);
         }
         let mut record = storage::read_record(&env, subscription_id)?;
-        if types::is_final(record.status) {
+        // Cancelled and Exhausted are terminal here too. MerchantEnded is
+        // terminal in the subscription contract's charging rules, but its
+        // subscriber may still cancel it afterwards; the registry accepts
+        // exactly that transition and nothing else out of status 4.
+        if types::is_final(record.status)
+            && !(record.status == STATUS_MERCHANT_ENDED && status == STATUS_CANCELLED)
+        {
             return Err(Error::AlreadyFinal);
         }
         if total_charged < record.total_charged {
@@ -218,8 +327,8 @@ impl RegistryContract {
         }
 
         if record.status != status {
-            storage::remove_status_id(&env, record.status, subscription_id);
-            storage::push_status_id(&env, status, subscription_id);
+            storage::remove_status_member(&env, record.status, subscription_id);
+            storage::set_status_member(&env, status, subscription_id);
         }
         let mut merchant_stats = storage::read_merchant_stats(&env, &record.merchant);
         merchant_stats.total_charged_volume = merchant_stats
@@ -264,22 +373,27 @@ impl RegistryContract {
 
     /// One page of a merchant's subscription records, oldest first.
     ///
-    /// Returns up to `limit` records starting at position `start` in that
-    /// merchant's list. A merchant with no subscriptions, or a `start` past
-    /// the end, yields an empty list.
+    /// `start` is a cursor over that merchant's registered-id list (oldest
+    /// first): the page holds the records at positions
+    /// `start..start + limit` of the list, clipped to the merchant's
+    /// subscription count. A merchant with no subscriptions, or a `start`
+    /// past the end, yields an empty list. `limit` must be between 1 and
+    /// [`MAX_PAGE_SIZE`], otherwise `InvalidPageLimit` is returned.
     pub fn get_sub_records_by_merchant(
         env: Env,
         merchant: Address,
         start: u32,
         limit: u32,
     ) -> Result<Vec<SubscriptionRecord>, Error> {
-        let ids = storage::read_merchant_ids(&env, &merchant);
-        let end = start.saturating_add(limit).min(ids.len());
+        check_page_limit(limit)?;
+        let total = storage::read_merchant_stats(&env, &merchant).subscriptions;
+        let chunks = storage::merchant_chunk_count(&env, &merchant)?;
+        let ids = window_ids(&env, total, chunks, start, limit, |chunk| {
+            storage::DataKey::MerchantChunk(merchant.clone(), chunk)
+        })?;
         let mut out = Vec::new(&env);
-        for i in start..end {
-            if let Some(id) = ids.get(i) {
-                out.push_back(storage::read_record(&env, id)?);
-            }
+        for id in ids.iter() {
+            out.push_back(storage::read_record(&env, id)?);
         }
         Ok(out)
     }
@@ -304,117 +418,132 @@ impl RegistryContract {
     /// reads the whole index in one call, so its cost is O(n) in the number
     /// of subscriptions ever registered and eventually exceeds the
     /// transaction budget. Use the paginated function for any listing.
+    #[deprecated(note = "use get_all_subscriptions_page to stay within the instruction budget")]
+    /// reads every chunk of the registry-wide index in one call, so its cost
+    /// is O(n) in the number of subscriptions ever registered and eventually
+    /// exceeds the transaction budget. Use the paginated function for any
+    /// listing.
     pub fn get_all_subscriptions(env: Env) -> Vec<u64> {
-        storage::read_all_ids(&env)
+        let mut out = Vec::new(&env);
+        let Ok(chunks) = storage::all_chunk_count(&env) else {
+            return out;
+        };
+        for chunk in 0..chunks {
+            for id in storage::read_index_chunk(&env, &storage::DataKey::AllChunk(chunk)).iter() {
+                out.push_back(id);
+            }
+        }
+        out
     }
 
     /// A page of subscription ids whose last reported status is `status`
-    /// (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted).
+    /// (0 Active, 1 Paused, 2 Cancelled, 3 Exhausted, 4 MerchantEnded).
     ///
-    /// Returns at most `limit` ids, starting at offset `start` within the
-    /// index for that status. `limit` may be at most [`MAX_PAGE_SIZE`]. An
-    /// offset past the end returns an empty page.
+    /// `start` is a cursor over the registered-id list (oldest first): the
+    /// page holds the matching ids found inside one window of `limit`
+    /// registered ids, so a window with no matching ids returns an empty page
+    /// and the caller advances `start += limit`. Walk the whole listing by
+    /// repeating until `start >= get_stats().total_subscriptions`. `limit`
+    /// must be between 1 and [`MAX_PAGE_SIZE`], otherwise `InvalidPageLimit`
+    /// is returned; a `status` above 4 returns `InvalidStatus`.
     pub fn get_sub_records_by_status(
         env: Env,
         status: u32,
         start: u32,
         limit: u32,
     ) -> Result<Vec<u64>, Error> {
-        if status > STATUS_EXHAUSTED {
+        if status > STATUS_MERCHANT_ENDED {
             return Err(Error::InvalidStatus);
         }
-        if limit > MAX_PAGE_SIZE {
-            return Err(Error::PageSizeTooLarge);
-        }
-        let ids = storage::read_ids_by_status(&env, status);
-        let mut out = Vec::new(&env);
-        let end = start.saturating_add(limit).min(ids.len());
-        for i in start..end {
-            if let Some(id) = ids.get(i) {
-                out.push_back(id);
-            }
-        }
-        Ok(out)
+        check_page_limit(limit)?;
+        page_ids_by_status(&env, status, start, limit)
     }
 
-    /// Extend the TTL of the `AllSubscriptions` history so it cannot archive
-    /// while the registry is quiet. Permissionless: it only extends lifetime
-    /// and never changes data, so anyone (an operator's cron job, say) may call it.
+    /// Extend the TTL of the registry's indexed history so it cannot archive
+    /// while the registry is quiet: the aggregate stats entry plus a bounded
+    /// window of the registry-wide chunk entries, advancing a stored cursor so
+    /// repeated calls eventually cover every chunk. Merchant chunk entries and
+    /// records are bumped whenever a page or a write touches them.
+    /// Permissionless: it only extends lifetime and never changes data, so
+    /// anyone (an operator's cron job, say) may call it.
     pub fn keep_alive(env: Env) {
         storage::bump_instance(&env);
-        storage::keep_all_subscriptions_alive(&env);
+        storage::keep_indexes_alive(&env);
     }
 
     /// One page of Active subscription ids.
     ///
-    /// Looks at the registered ids in positions `start..start + limit` (oldest
-    /// first) and returns those whose last reported status is Active. Walk
-    /// the whole index by calling again with `start += limit` until `start`
-    /// reaches the length reported by `get_all_subscriptions`.
-    ///
-    /// Each call reads at most `limit` records, so its cost is bounded.
-    /// `limit` must be between 1 and 1000; anything else returns
-    /// `PageSizeTooLarge`. A `start` past the end returns an empty page.
+    /// `start` is a cursor over the registered-id list (oldest first): the
+    /// page holds the Active ids found inside one window of `limit`
+    /// registered ids, so a window with no Active ids returns an empty page
+    /// and the caller advances `start += limit`. Walk the whole listing by
+    /// repeating until `start >= get_stats().total_subscriptions`. Each call
+    /// reads at most two chunk entries and performs at most `limit`
+    /// membership checks, so its cost is bounded. `limit` must be between 1
+    /// and [`MAX_PAGE_SIZE`], otherwise `InvalidPageLimit` is returned.
     pub fn get_active_subscriptions_page(
         env: Env,
         start: u32,
         limit: u32,
     ) -> Result<Vec<u64>, Error> {
-        if limit == 0 || limit > MAX_PAGE_SIZE {
-            return Err(Error::PageSizeTooLarge);
-        }
-        let ids = storage::read_all_ids(&env);
-        let end = start.saturating_add(limit).min(ids.len());
-        let mut out = Vec::new(&env);
-        for index in start..end {
-            if let Some(id) = ids.get(index) {
-                if storage::read_record(&env, id)?.status == STATUS_ACTIVE {
-                    out.push_back(id);
-                }
-            }
-        }
-        Ok(out)
+        check_page_limit(limit)?;
+        page_ids_by_status(&env, STATUS_ACTIVE, start, limit)
     }
 
     /// One page of registered subscription ids, oldest first.
     ///
-    /// Returns at most `limit` ids starting at index `start`. A `start` at or
-    /// past the end returns an empty page. `limit` must not exceed
-    /// [`MAX_PAGE_SIZE`], otherwise `PageSizeTooLarge` is returned.
+    /// Returns at most `limit` ids starting at index `start` of the
+    /// registry-wide id list. A `start` at or past the end returns an empty
+    /// page. `limit` must be between 1 and [`MAX_PAGE_SIZE`], otherwise
+    /// `InvalidPageLimit` is returned.
     pub fn get_all_subscriptions_page(
         env: Env,
         start: u32,
         limit: u32,
     ) -> Result<Vec<u64>, Error> {
-        if limit == 0 || limit > MAX_PAGE_SIZE {
-            return Err(Error::PageSizeTooLarge);
-        }
-        let ids = storage::read_all_ids(&env);
-        let end = start.saturating_add(limit).min(ids.len());
-        let mut out = Vec::new(&env);
-        let mut index = start;
-        while index < end {
-            out.push_back(ids.get_unchecked(index));
-            index += 1;
-        }
-        Ok(out)
+        check_page_limit(limit)?;
+        let stats = storage::read_stats(&env);
+        window_ids(
+            &env,
+            stats.total_subscriptions,
+            storage::all_chunk_count(&env)?,
+            start,
+            limit,
+            storage::DataKey::AllChunk,
+        )
     }
 
     /// Ids of subscriptions whose last reported status is Active.
     ///
     /// Costs one record read per registered subscription, so it grows with
     /// the whole index and can exceed the instruction budget at scale. Prefer
+    /// [`Self::get_active_subscriptions_page`].
+    #[deprecated(note = "use get_active_subscriptions_page to stay within the instruction budget")]
+    /// Walks every chunk of the registry-wide index and checks one membership
+    /// entry per registered id, so it grows with the whole index and can
+    /// exceed the instruction budget at scale. Prefer
     /// `get_active_subscriptions_page`.
     pub fn get_active_subscriptions(env: Env) -> Result<Vec<u64>, Error> {
         let mut out = Vec::new(&env);
-        for id in storage::read_all_ids(&env).iter() {
-            if storage::read_record(&env, id)?.status == STATUS_ACTIVE {
-                out.push_back(id);
+        let Ok(chunks) = storage::all_chunk_count(&env) else {
+            return Ok(out);
+        };
+        for chunk in 0..chunks {
+            for id in storage::read_index_chunk(&env, &storage::DataKey::AllChunk(chunk)).iter() {
+                if storage::has_status_member(&env, STATUS_ACTIVE, id) {
+                    out.push_back(id);
+                }
             }
         }
         Ok(out)
     }
+    }
 }
+
+pub use generated::{RegistryContract, RegistryContractClient};
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod errors_json_test;
