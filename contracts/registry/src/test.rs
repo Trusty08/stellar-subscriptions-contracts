@@ -8,7 +8,7 @@ use soroban_sdk::{
 };
 
 use crate::{
-    events::{SubscriptionRegistered, SubscriptionUpdated},
+    events::{SubscriptionRegistered, SubscriptionUpdated, WritersSet},
     Error, MerchantStats, RegistryContract, RegistryContractClient, RegistryStats,
     SubscriptionRecord, STATUS_ACTIVE, STATUS_CANCELLED, STATUS_EXHAUSTED, STATUS_MERCHANT_ENDED,
     STATUS_PAUSED,
@@ -1008,6 +1008,30 @@ fn register_emits_subscription_registered() {
             merchant: s.merchant.clone(),
         },
     );
+}
+
+#[test]
+fn set_writers_emits_writers_set_with_both_addresses() {
+    let s = Setup::unconfigured();
+    s.client.set_writers(&s.admin, &s.subs, &s.plans);
+    assert_only_event(
+        &s,
+        WritersSet {
+            subscription_contract: s.subs.clone(),
+            plan_contract: s.plans.clone(),
+        },
+    );
+}
+
+#[test]
+fn a_rejected_set_writers_emits_no_event() {
+    let s = Setup::unconfigured();
+    let stranger = Address::generate(&s.env);
+    expect_err(
+        s.client.try_set_writers(&stranger, &s.subs, &s.plans),
+        Error::Unauthorized,
+    );
+    assert!(s.env.events().all().filter_by_contract(&s.client.address) == std::vec::Vec::new());
 }
 
 #[test]

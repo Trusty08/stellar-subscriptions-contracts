@@ -174,6 +174,7 @@ in the plan crate's tests.
 
 | Event | Topics | Data |
 |---|---|---|
+| `registry_linked` | admin, registry | — |
 | `plan_created` | plan_id, merchant | name, token, amount_per_period, interval_ledgers, default_cap, description |
 | `plan_description_updated` | plan_id, merchant | description |
 | `plan_deactivated` | plan_id, merchant | — |

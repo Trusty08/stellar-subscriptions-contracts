@@ -74,6 +74,13 @@ discriminants are append-only and never renumbered.
   discriminant 32, and `events.rs` lacked a `String` import.
 
 ### Added
+- Events for the one-time admin links: the subscription contract emits
+  `plan_contract_linked` (`set_plan_contract`) and `registry_linked`
+  (`set_registry`), the plan contract emits `registry_linked`
+  (`set_registry`), and the registry emits `writers_set` (`set_writers`).
+  Each event carries the admin (where there is one) and the linked contract
+  addresses, so indexers and auditors can observe every link exactly once.
+  A rejected link emits nothing. See [docs/events.md](docs/events.md).
 - `subscribe_simple`: convenience overload of `subscribe` with no trial
   period, for backward-compatible callers.
 - `batch_charge_soft`: charges many subscriptions in one call, skipping

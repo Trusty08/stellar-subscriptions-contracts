@@ -40,7 +40,7 @@ error from a host error or an unexpected success.
 | `hostile_token.rs` | REVOCATION still holds when the underlying token misbehaves on cancel's follow-up calls. |
 | `simulation_drift.rs` | `subscribe`, `cancel` and `refresh_allowance` signed several ledgers before they land still succeed, because the nested `approve`'s arguments are stable across that drift. |
 | `expiry.rs` | `subscribe_until`: an optional end ledger after which a subscription can never be charged. |
-| `events.rs` | Each state-changing call emits exactly the event it should, with token events filtered out. |
+| `events.rs` | Each state-changing call emits exactly the event it should, with token events filtered out; the one-time admin links (`set_plan_contract`, `set_registry`) emit their own events, and a rejected call emits nothing. |
 | `validation.rs` | Initialization and `subscribe` parameter checks, plus lifecycle misuse (double-pause, etc). |
 | `views.rs` | `remaining_cap`, `is_chargeable` and the per-party listing views. |
 | `merchant_isolation.rs` | Charging one merchant's subscription never touches another merchant's. |

@@ -16,7 +16,10 @@ mod types;
 pub use errors::Error;
 pub use types::{ChargeStatus, SubStatus, Subscription, SubscriptionSummary};
 
-use events::{Cancelled, CapLowered, Charged, MerchantEnded, Paused, PlanAssociated, Resumed, Subscribed};
+use events::{
+    Cancelled, CapLowered, Charged, MerchantEnded, Paused, PlanAssociated, PlanContractLinked,
+    RegistryLinked, Resumed, Subscribed,
+};
 use interfaces::{PlanClient, RegistryClient};
 use soroban_sdk::{contract, contractimpl, token::TokenClient, Address, Env, Vec};
 use storage::DataKey;
@@ -90,6 +93,11 @@ impl SubscriptionContract {
         }
         storage::write_plan_contract(&env, &plan_contract);
         storage::bump_instance(&env);
+        PlanContractLinked {
+            admin,
+            plan_contract,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -103,6 +111,7 @@ impl SubscriptionContract {
         }
         storage::write_registry(&env, &registry);
         storage::bump_instance(&env);
+        RegistryLinked { admin, registry }.publish(&env);
         Ok(())
     }
 
