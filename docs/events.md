@@ -5,6 +5,13 @@ Soroban contract events. This document lists every event, its topics (in
 order), its data fields and types, when it is emitted, and one decoded
 example taken from Testnet.
 
+> **Ledger convention.** Every event that records a state change carries the
+> ledger sequence it took effect in as its first data field, named `ledger`:
+> `paused`, `cancelled` and `merchant_ended` all do, so consumers can read
+> "when" from event data uniformly. Ledger values that are schedule points,
+> not state changes (`next_charge_ledger`, `expires_at`, `trial_ledgers`,
+> `created_at`), keep their own names and positions.
+
 > **Keeping this in sync.** Every event struct is defined in source code
 > (listed in the *Source* column). When adding a new event or changing a
 > field, update this document in the same PR. The PR checklist in
@@ -95,6 +102,7 @@ A failed charge emits nothing.
     "GCLAL5UFF47MT7JMJHSS4BWXMMKJSTGYE62HJ5X77N45UKLF7BIDKKTU"
   ],
   "data": [
+    "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
     10000000,
     10000000,
     4693714,
@@ -115,10 +123,17 @@ will be emitted for this subscription.
 | topic 0 | event name | `Symbol` | `"cancelled"` |
 | topic 1 | subscription_id | `u64` | e.g. `1` |
 | topic 2 | subscriber | `Address` | subscriber's Stellar address |
-| data 0 | total_charged | `i128` | total charged before cancellation |
-| data 1 | unused_cap | `i128` | cap that was authorized but never charged |
-| data 2 | allowance_updated | `bool` | whether the token allowance was cleaned up |
-| data 3 | registry_updated | `bool` | whether the registry recorded the cancellation |
+| data 0 | token | `Address` | the subscription's token contract address |
+| data 1 | amount_per_period | `i128` | charge amount per billing interval |
+| data 2 | total_charged | `i128` | total charged before cancellation |
+| data 3 | unused_cap | `i128` | cap that was authorized but never charged |
+| data 4 | allowance_updated | `bool` | whether the token allowance was cleaned up |
+| data 5 | registry_updated | `bool` | whether the registry recorded the cancellation |
+| data 0 | ledger | `u32` | ledger sequence at which the cancellation took effect |
+| data 1 | total_charged | `i128` | total charged before cancellation |
+| data 2 | unused_cap | `i128` | cap that was authorized but never charged |
+| data 3 | allowance_updated | `bool` | whether the token allowance was cleaned up |
+| data 4 | registry_updated | `bool` | whether the registry recorded the cancellation |
 
 **When emitted:** at the end of `cancel()`, after state is written.
 `allowance_updated` and `registry_updated` may be `false` if the
@@ -138,6 +153,9 @@ effective.
     "GBKAVFZ5GCZMMIV3ZKZL5USKFYT5DBBZTY4P5V5J75ANHWTX7GASETK4"
   ],
   "data": [
+    "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCNIM",
+    10000000,
+    4693010,
     10000000,
     110000000,
     true,
@@ -190,10 +208,16 @@ subscription.
 | topic 0 | event name | `Symbol` | `"merchant_ended"` |
 | topic 1 | subscription_id | `u64` | the ended subscription's id |
 | topic 2 | merchant | `Address` | merchant who ended the subscription |
-| data 0 | total_charged | `i128` | cumulative amount charged before the subscription ended |
+| data 0 | token | `Address` | the subscription's token contract address |
+| data 1 | amount_per_period | `i128` | charge amount per billing interval |
+| data 2 | total_charged | `i128` | cumulative amount charged before the subscription ended |
+| data 3 | registry_updated | `bool` | whether the registry recorded the end |
+| data 0 | ledger | `u32` | ledger sequence at which the subscription ended |
+| data 1 | total_charged | `i128` | cumulative amount charged before the subscription ended |
 
 **When emitted:** at the end of a successful `merchant_end()` call, after state
-is written and the registry follow-up is attempted.
+is written and the registry follow-up is attempted. `registry_updated` may be
+`false` if the registry call failed; the end itself is always effective.
 
 **Decoded example:**
 
@@ -207,7 +231,13 @@ is written and the registry follow-up is attempted.
     4,
     "GCLAL5UFF47MT7JMJHSS4BWXMMKJSTGYE62HJ5X77N45UKLF7BIDKKTU"
   ],
-  "data": [30000000]
+  "data": [
+    "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCNIM",
+    10000000,
+    30000000,
+    true
+  ]
+  "data": [4694201, 30000000]
 }
 ```
 
@@ -312,6 +342,74 @@ shared across all of a subscriber's active subscriptions in that token.
 
 ---
 
+### `plan_contract_linked`
+
+Emitted when the admin links the plan contract that plan ids are checked
+against. Linking is one-time and only allowed before the first subscription,
+so an indexer that sees this event knows exactly which plan contract the
+subscription contract trusts.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"plan_contract_linked"` |
+| topic 1 | admin | `Address` | admin who performed the link |
+| topic 2 | plan_contract | `Address` | the linked plan contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_plan_contract()` call. A
+rejected link emits nothing.
+
+---
+
+### `registry_linked` (subscription contract)
+
+Emitted when the admin links the registry that lifecycle changes are reported
+to. One-time, before the first subscription.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"registry_linked"` |
+| topic 1 | admin | `Address` | admin who performed the link |
+| topic 2 | registry | `Address` | the linked registry contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_registry()` call. A rejected
+link emits nothing.
+### `cap_lowered`
+
+Emitted when a subscriber lowers a subscription's total cap.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"cap_lowered"` |
+| topic 1 | subscription_id | `u64` | the subscription's id |
+| topic 2 | subscriber | `Address` | subscriber's Stellar address |
+| data 0 | old_cap | `i128` | cap before the change |
+| data 1 | new_cap | `i128` | cap after the change |
+
+**When emitted:** at the end of a successful `lower_cap()` call, after the
+allowance is re-synced and the registry is updated.
+
+**Decoded example:**
+
+```json
+{
+  "type": "contract",
+  "ledger": 4694300,
+  "contractId": "CAW5H4BH5VXWR23DFUVMY45TL7JSMTDZTH3E7LMMXW5LZ7FMDL33KXMM",
+  "topics": [
+    "cap_lowered",
+    4,
+    "GBKAVFZ5GCZMMIV3ZKZL5USKFYT5DBBZTY4P5V5J75ANHWTX7GASETK4"
+  ],
+  "data": [120000000, 60000000]
+}
+```
+
+---
+
 ## Plan contract
 
 Source: `contracts/plan/src/lib.rs`
@@ -331,6 +429,7 @@ Emitted when a merchant publishes a new billing plan.
 | data 3 | interval_ledgers | `u32` | e.g. `720` |
 | data 4 | default_cap | `i128` | suggested cap (>= amount_per_period) |
 | data 5 | created_at | `u32` | ledger sequence at which the plan was created |
+| data 6 | description | `Option<String>` | description (0–256 bytes), `null` if unset |
 
 **When emitted:** at the end of a successful `create_plan()` call, after the
 plan is registered with the registry.
@@ -349,12 +448,12 @@ plan is registered with the registry.
   ],
   "data": [
     "Demo hourly",
-    "Hourly demo plan for testing",
     "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
     10000000,
     720,
     120000000,
-    4692990
+    4692990,
+    "Hourly demo plan for testing"
   ]
 }
 ```
@@ -372,8 +471,9 @@ Emitted when a merchant updates the description of an existing plan.
 | topic 2 | merchant | `Address` | merchant's Stellar address |
 | data 0 | description | `Option<String>` | new description (0–256 bytes), `null` if cleared |
 
-**When emitted:** at the end of a successful `set_plan_description()` call,
-after the plan is updated in storage.
+**When emitted:** at the end of a successful `update_plan_description()`
+call (or its deprecated alias, `set_plan_description()`), after the plan is
+updated in storage.
 
 **Decoded example (Testnet, Plan 1):**
 
@@ -461,12 +561,47 @@ No data fields.
 
 ---
 
+### `registry_linked` (plan contract)
+
+Emitted when the admin links the registry that every new plan is counted in.
+Linking is one-time and only allowed before the first plan.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"registry_linked"` |
+| topic 1 | admin | `Address` | admin who performed the link |
+| topic 2 | registry | `Address` | the linked registry contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_registry()` call. A rejected
+link emits nothing.
+
+---
+
 ## Registry contract
 
 Source: `contracts/registry/src/events.rs`
 
 The registry emits one event per successful index write. A rejected call emits
 nothing. Indexers can follow these instead of polling `get_stats`.
+
+### `writers_set`
+
+Emitted when the admin links the subscription and plan contracts allowed to
+write to the registry. Linking is one-time, so this event records exactly
+which contracts the registry trusted from that point on.
+
+| Position | Kind | Type | Value |
+|---|---|---|---|
+| topic 0 | event name | `Symbol` | `"writers_set"` |
+| topic 1 | subscription_contract | `Address` | the linked subscription contract address |
+| topic 2 | plan_contract | `Address` | the linked plan contract address |
+
+No data fields.
+
+**When emitted:** at the end of a successful `set_writers()` call. A rejected
+link emits nothing.
 
 ### `subscription_registered`
 

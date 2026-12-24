@@ -1,17 +1,18 @@
 {
-  "_comment": "Per-contract wasm size budgets in bytes. Raising a budget requires a PR comment explaining why the growth is intentional. Update with: make wasm && scripts/check-wasm-size.sh --update. See docs/wasm-size-budget.md.",
+  "_comment": "Budgets are measured wasm sizes plus budget_margin_bytes. Baselines are from CI on 2026-10-23 at commit 3af60039c63d129f46f3f89bb0f99af6d3f24baa. Raising a budget requires a PR comment explaining why the growth is intentional. See docs/wasm-size-budget.md.",
+  "budget_margin_bytes": 4096,
   "warn_threshold_bytes": 1024,
   "contracts": {
     "subscription": {
-      "budget_bytes": 65536,
+      "budget_bytes": 44603,
       "notes": "Core subscription logic: authorize, charge, cancel, pause, resume. Largest contract due to invariant enforcement."
     },
     "plan": {
-      "budget_bytes": 32768,
+      "budget_bytes": 27000,
       "notes": "Merchant billing plan storage and validation."
     },
     "registry": {
-      "budget_bytes": 32768,
+      "budget_bytes": 27853,
       "notes": "Index of plans and subscriptions with aggregate stats."
     }
   }

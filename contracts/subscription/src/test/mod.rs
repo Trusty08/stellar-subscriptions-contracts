@@ -31,6 +31,7 @@ mod plan_mirror;
 mod reentrant_plan;
 mod reentrant_token;
 mod simulation_drift;
+mod state_transitions;
 mod status_sync;
 mod trial;
 mod ttl;

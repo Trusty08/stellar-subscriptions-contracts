@@ -10,6 +10,8 @@
 
 mod errors;
 #[cfg(test)]
+mod registry_failure_test;
+#[cfg(test)]
 mod registry_integration_test;
 mod storage;
 mod types;
@@ -29,13 +31,22 @@ pub const VERSION: u32 = 1;
 pub const MAX_NAME_LEN: u32 = 64;
 
 /// Largest page a paginated getter will return in one call.
-pub const MAX_PAGE_SIZE: u32 = 1000;
+///
+/// Set to 50 — reading more than ~50 persistent entries in a single
+/// Soroban transaction exceeds the per-transaction instruction budget.
+pub const MAX_PAGE_SIZE: u32 = 50;
 /// Longest accepted plan description, in bytes.
 pub const MAX_DESCRIPTION_LEN: u32 = 256;
 
-/// The one registry call this contract makes.
-// `contractclient` generates an undocumentable companion client type from
-// this trait; the trait's own items are still documented below.
+// `contractclient`, `contractevent`, `contract` and `contractimpl` each emit
+// extra sibling items (companion clients, topic/publish machinery,
+// registration shims) alongside the item they're attached to. An
+// `#[allow(missing_docs)]` on just that item doesn't cover those siblings,
+// since they're new top-level items the macro emits next to it, not
+// descendants of it — so the warnings showed up anyway. A module-level
+// `allow` does cover everything emitted lexically inside it, hand-written or
+// macro-generated, which is what's used here; the hand-written doc comments
+// below are kept for humans reading the source.
 #[allow(missing_docs)]
 #[contractclient(name = "RegistryClient")]
 pub trait RegistryInterface {
@@ -44,14 +55,20 @@ pub trait RegistryInterface {
     /// `RegistryUpdateFailed` here.
     fn register_plan(env: Env, plan_id: u64) -> Result<(), crate::Error>;
 }
+mod generated {
+    use super::*;
 
-/// A merchant published a plan.
-// `contractevent` generates undocumentable topic/publish machinery from this
-// struct; its own fields are still documented below.
-#[allow(missing_docs)]
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PlanCreated {
+    /// The one registry call this contract makes.
+    #[contractclient(name = "RegistryClient")]
+    pub trait RegistryInterface {
+        /// Count a plan created by this contract.
+        fn register_plan(env: Env, plan_id: u64);
+    }
+
+    /// A merchant published a plan.
+    #[contractevent]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct PlanCreated {
     /// Id of the plan that was created.
     #[topic]
     pub plan_id: u64,
@@ -75,8 +92,6 @@ pub struct PlanCreated {
 }
 
 /// A merchant re-enabled a deactivated plan.
-// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
-#[allow(missing_docs)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanReactivated {
@@ -89,8 +104,6 @@ pub struct PlanReactivated {
 }
 
 /// A merchant withdrew a plan from new subscriptions.
-// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
-#[allow(missing_docs)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanDeactivated {
@@ -103,8 +116,6 @@ pub struct PlanDeactivated {
 }
 
 /// A merchant set, changed, or cleared a plan's description.
-// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
-#[allow(missing_docs)]
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanDescriptionUpdated {
@@ -118,9 +129,22 @@ pub struct PlanDescriptionUpdated {
     pub description: Option<String>,
 }
 
-/// The plan contract's entry point.
-// `contract` generates an undocumentable registration shim from this struct.
+/// The admin linked the registry this contract counts every new plan in.
+/// Emitted once, by `set_registry`, with the linked registry's address.
+// See the `#[allow(missing_docs)]` note on `PlanCreated` above.
 #[allow(missing_docs)]
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegistryLinked {
+    /// Admin who performed the link.
+    #[topic]
+    pub admin: Address,
+    /// The registry that was linked.
+    #[topic]
+    pub registry: Address,
+}
+
+/// The plan contract's entry point.
 #[contract]
 pub struct PlanContract;
 
@@ -150,6 +174,7 @@ impl PlanContract {
         }
         storage::write_registry(&env, &registry);
         storage::bump_instance(&env);
+        RegistryLinked { admin, registry }.publish(&env);
         Ok(())
     }
 
@@ -245,6 +270,12 @@ impl PlanContract {
 
     /// Replace a plan's description. Requires the signature of the merchant
     /// who created the plan. Pass `None` to clear it.
+    ///
+    /// # Deprecated
+    ///
+    /// Duplicate of [`Self::update_plan_description`], kept only so existing
+    /// callers don't break. Use `update_plan_description` instead.
+    #[deprecated(note = "use update_plan_description instead")]
     pub fn set_plan_description(
         env: Env,
         merchant: Address,
@@ -254,7 +285,8 @@ impl PlanContract {
         Self::update_plan_description(env, merchant, plan_id, description)
     }
 
-    /// Alias of [`Self::set_plan_description`].
+    /// Replace a plan's description. Requires the signature of the merchant
+    /// who created the plan. Pass `None` to clear it.
     pub fn update_plan_description(
         env: Env,
         merchant: Address,
@@ -293,18 +325,13 @@ impl PlanContract {
     /// Increment a plan's subscriber count. Called by the subscription
     /// contract when a subscription is created against the plan.
     pub fn increment_subscriber_count(env: Env, plan_id: u64) -> Result<(), Error> {
-        let mut plan = storage::read_plan(&env, plan_id)?;
-        plan.subscriber_count = plan
-            .subscriber_count
-            .checked_add(1)
-            .ok_or(Error::Overflow)?;
-        storage::write_plan(&env, &plan);
+        storage::bump_subscriber_count(&env, plan_id)?;
         storage::bump_instance(&env);
         Ok(())
     }
 
     /// Stop accepting new subscriptions to a plan. Requires the signature of
-    /// the merchant who created it. Irreversible; publish a new plan instead.
+    /// the merchant who created it. Reversible via [`Self::reactivate_plan`].
     pub fn deactivate_plan(env: Env, merchant: Address, plan_id: u64) -> Result<(), Error> {
         merchant.require_auth();
         let mut plan = storage::read_plan(&env, plan_id)?;
@@ -347,6 +374,13 @@ impl PlanContract {
     }
 
     /// Every plan a merchant created, active or not, oldest first.
+    ///
+    /// # Deprecated
+    ///
+    /// Reads every plan a merchant has ever created with no bound, which
+    /// exceeds the per-transaction instruction budget at scale. Use
+    /// [`Self::get_plans_by_merchant_page`].
+    #[deprecated(note = "use get_plans_by_merchant_page to stay within the instruction budget")]
     pub fn get_plans_by_merchant(env: Env, merchant: Address) -> Result<Vec<Plan>, Error> {
         let mut out = Vec::new(&env);
         for id in storage::read_index(&env, &DataKey::ByMerchant(merchant)).iter() {
@@ -374,19 +408,34 @@ impl PlanContract {
     }
 
     /// A bounded page of plans still accepting subscriptions, oldest first.
-    /// Scans `AllPlans` from `start` and returns at most `limit` active plans.
+    ///
+    /// Scans `AllPlans` from position `start` (a raw index into *all* plans,
+    /// active and inactive alike) and returns at most `limit` **active** plans.
+    ///
+    /// # Cursor semantics
+    ///
+    /// Because `start` indexes all plans but `limit` counts only active ones, the
+    /// number of results returned is not the right increment for `start`. Instead,
+    /// use the `u32` returned as the first element of the tuple: it is the raw
+    /// index to pass as `start` on the next call. When it equals `u32::MAX` the
+    /// scan has reached the end of the list and there are no more pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidPageSize`] when `limit == 0` or `limit > MAX_PAGE_SIZE`.
     pub fn get_active_plans_page(
         env: Env,
         start: u32,
         limit: u32,
-    ) -> Result<Vec<Plan>, Error> {
+    ) -> Result<(u32, Vec<Plan>), Error> {
         if limit == 0 || limit > MAX_PAGE_SIZE {
             return Err(Error::InvalidPageSize);
         }
         let mut out = Vec::new(&env);
         let ids = storage::read_index(&env, &DataKey::AllPlans);
         let len = ids.len();
-        for i in start..len {
+        let mut i = start;
+        while i < len {
             if out.len() >= limit {
                 break;
             }
@@ -394,11 +443,23 @@ impl PlanContract {
             if plan.active {
                 out.push_back(plan);
             }
+            i += 1;
         }
-        Ok(out)
+        // next_start: if we consumed all entries, signal end with u32::MAX
+        let next_start = if i >= len { u32::MAX } else { i };
+        Ok((next_start, out))
     }
 
     /// Every active plan a merchant created, oldest first.
+    ///
+    /// # Deprecated
+    ///
+    /// Reads every plan a merchant has ever created with no bound, which
+    /// exceeds the per-transaction instruction budget at scale. Use
+    /// [`Self::get_active_plans_by_merchant_page`].
+    #[deprecated(
+        note = "use get_active_plans_by_merchant_page to stay within the instruction budget"
+    )]
     pub fn get_active_plans_by_merchant(
         env: Env,
         merchant: Address,
@@ -433,6 +494,33 @@ impl PlanContract {
         Ok(out)
     }
 
+    /// A bounded page of a merchant's plans still accepting subscriptions,
+    /// oldest first. Scans the merchant's index from `start` and returns at
+    /// most `limit` active plans.
+    pub fn get_active_plans_by_merchant_page(
+        env: Env,
+        merchant: Address,
+        start: u32,
+        limit: u32,
+    ) -> Result<Vec<Plan>, Error> {
+        if limit == 0 || limit > MAX_PAGE_SIZE {
+            return Err(Error::InvalidPageSize);
+        }
+        let mut out = Vec::new(&env);
+        let ids = storage::read_index(&env, &DataKey::ByMerchant(merchant));
+        let len = ids.len();
+        for i in start..len {
+            if out.len() >= limit {
+                break;
+            }
+            let plan = storage::read_plan(&env, ids.get(i).ok_or(Error::PlanNotFound)?)?;
+            if plan.active {
+                out.push_back(plan);
+            }
+        }
+        Ok(out)
+    }
+
     /// Count of plans billed in a token.
     pub fn get_plan_count(env: Env, token: Address) -> u32 {
         storage::read_index(&env, &DataKey::ByToken(token)).len()
@@ -449,8 +537,8 @@ impl PlanContract {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Plan>, Error> {
-        if limit == 0 {
-            return Ok(Vec::new(&env));
+        if limit == 0 || limit > MAX_PAGE_SIZE {
+            return Err(Error::InvalidPageSize);
         }
         let mut out = Vec::new(&env);
         let ids = storage::read_index(&env, &DataKey::ByToken(token));
@@ -464,7 +552,13 @@ impl PlanContract {
         }
         Ok(out)
     }
+    }
 }
+
+pub use generated::{
+    PlanContract, PlanContractClient, PlanCreated, PlanDeactivated, PlanDescriptionUpdated,
+    PlanReactivated, RegistryClient, RegistryInterface,
+};
 
 #[cfg(test)]
 mod test;

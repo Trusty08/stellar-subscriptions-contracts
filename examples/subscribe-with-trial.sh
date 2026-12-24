@@ -41,9 +41,9 @@ if [[ -z "${PLAN_ID:-}" ]]; then
   exit 1
 fi
 
-SUBSCRIBER_ADDRESS="${SUBSCRIBER_ADDRESS:-${DEMO_SUBSCRIBER_ADDRESS:-}}"
+SUBSCRIBER_ADDRESS="${SUBSCRIBER_ADDRESS:-${DEMO_SUBSCRIBER:-}}"
 if [[ -z "${SUBSCRIBER_ADDRESS}" ]]; then
-  echo "error: SUBSCRIBER_ADDRESS is not set (expected to be exported by examples/env.sh)." >&2
+  echo "error: SUBSCRIBER_ADDRESS is not set (expected DEMO_SUBSCRIBER to be exported by examples/env.sh)." >&2
   exit 1
 fi
 
@@ -81,7 +81,7 @@ echo "==> calling subscribe with a trial period..."
 SUBSCRIBE_OUTPUT="$(
   stellar contract invoke \
     --id "${SUBSCRIPTION_CONTRACT_ID}" \
-    --source "${SUBSCRIBER_IDENTITY:-${DEMO_SUBSCRIBER_IDENTITY:-demo-subscriber}}" \
+    --source "${SOURCE_ACCOUNT}" \
     --network "${NETWORK}" \
     --rpc-url "${RPC_URL}" \
     --network-passphrase "${NETWORK_PASSPHRASE}" \

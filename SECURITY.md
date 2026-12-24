@@ -49,14 +49,90 @@ entry points, mitigations and their test evidence.
 
 | Actor | Can | Cannot |
 |---|---|---|
-| Subscriber | subscribe, pause, resume, cancel, refresh their allowance | be charged more than their cap, or after cancelling |
-| Merchant | charge their own subscriptions, within the interval and cap | charge anyone else's, cancel for a subscriber, charge after cancel |
-| Admin | link the plan and registry contracts, once, before first use | touch any subscription, change a link once set, charge, cancel, pause |
-| Anyone | read state | write anything |
+| Subscriber | subscribe, pause, resume, cancel, cancel all of their subscriptions in one token, associate a plan, refresh their allowance | be charged more than their cap, or after cancelling |
+| Merchant | charge and batch-charge their own subscriptions, within the interval and cap, end them, publish plans and deactivate, reactivate or describe their own plans | charge anyone else's subscription, cancel or pause for a subscriber, charge after cancel or merchant end |
+| Admin | initialize each contract, link the plan and registry contracts and set the registry writers, each once, before first use | touch any subscription, change a link once set, charge, cancel, pause |
+| Anyone | read state, call the permissionless entry points | change anything else |
+
+Every entry point, and who must authorize it, follows. "None" means
+permissionless: any address may call it.
+
+### Subscription contract
+
+| Entry point | Must be authorized by |
+|---|---|
+| `initialize`, `set_plan_contract`, `set_registry` | the admin |
+| `subscribe`, `subscribe_simple`, `subscribe_until` | the subscriber |
+| `charge`, `merchant_end` | the subscription's merchant |
+| `batch_charge`, `batch_charge_soft` | the merchant, through each `charge` |
+| `cancel`, `cancel_all`, `pause`, `resume`, `associate_plan`, `refresh_allowance` | the subscription's subscriber |
+| `get_plan_contract`, `get_registry`, `get_admin`, `get_subscription`, `get_subscription_by_id`, `is_chargeable`, `charge_status`, `remaining_cap`, `get_by_subscriber`, `get_by_merchant`, `get_subscription_count`, `count_by_subscriber`, `count_by_merchant`, `get_subscription_summary`, `get_by_subscriber_page`, `get_by_merchant_page`, `get_by_plan`, `get_by_plan_page`, `count_by_plan` | none |
+
+### Plan contract
+
+| Entry point | Must be authorized by |
+|---|---|
+| `initialize`, `set_registry` | the admin |
+| `create_plan` | the merchant publishing the plan |
+| `set_plan_description`, `update_plan_description`, `deactivate_plan`, `reactivate_plan` | the plan's merchant |
+| `increment_subscriber_count` | none |
+| `get_registry`, `get_admin`, `version`, `get_plan_subscriber_count`, `get_plan`, `get_plans_by_merchant`, `get_active_plans`, `get_active_plans_page`, `get_active_plans_by_merchant`, `get_plans_by_merchant_page`, `get_plan_count`, `get_plans_by_token` | none |
+
+### Registry contract
+
+| Entry point | Must be authorized by |
+|---|---|
+| `initialize`, `set_writers` | the admin |
+| `register_plan` | the linked plan contract |
+| `register_subscription`, `update_subscription` | the linked subscription contract |
+| `keep_alive` | none |
+| `version`, `get_writers`, `get_stats`, `get_sub_records_by_merchant`, `get_merchant_stats`, `get_subscription_record`, `get_all_subscriptions`, `get_sub_records_by_status`, `get_active_subscriptions_page`, `get_all_subscriptions_page`, `get_active_subscriptions` | none |
+
+The permissionless entry points cannot move funds or change plan terms,
+subscription state or registry records: `keep_alive` only extends the TTL of
+the registry history, and `increment_subscriber_count` only bumps a plan's
+display counter.
+| Subscriber | subscribe (`subscribe` / `subscribe_simple` / `subscribe_until`), pause, resume, cancel (`cancel` / `cancel_all`), lower their own cap (`lower_cap`), link an ad-hoc subscription to a plan (`associate_plan`), refresh their allowance | be charged more than their cap, or after cancelling |
+| Merchant | charge their own subscriptions (`charge` / `batch_charge` / `batch_charge_soft`), end one of their subscriptions early (`merchant_end`), create/deactivate/reactivate their own plans, update their own plan's description | charge anyone else's, cancel for a subscriber, charge after cancel, touch another merchant's plan |
+| Admin (subscription contract) | link the plan contract and the registry, once each, before the first subscription | touch any subscription, change a link once set, charge, cancel, pause |
+| Admin (plan contract) | initialize, set the linked registry | touch another merchant's plan |
+| Admin (registry contract) | initialize, set the subscription/plan contracts as writers, once | write a subscription or plan record directly — only the linked subscription/plan contracts can |
+| Linked subscription contract (via the registry) | register and update subscription records in the registry | mark a plan |
+| Linked plan contract (via the registry) | register plans in the registry | mark a subscription |
+| Anyone | read state; call `registry.keep_alive()` (bumps TTL only, writes no data, intentionally permissionless) | write anything requiring a specific actor's signature |
 
 A subscriber can also stop charges without cancelling by lowering their token
 allowance directly on the token. The charge then fails with `TransferFailed`
 and changes nothing (tested).
+
+### Open authorization question: `plan.increment_subscriber_count`
+
+`PlanContract::increment_subscriber_count` (`contracts/plan/src/lib.rs`)
+writes to a plan's `subscriber_count` and has **no authorization check at
+all** — not `require_auth` on any address, and no check that the caller is
+the linked subscription contract. Every other cross-contract write in this
+system is gated: `registry.register_plan` / `register_subscription` /
+`update_subscription` all call `require_auth()` on the specific linked
+writer contract address stored at `set_writers` time, so only that contract
+can call them. `increment_subscriber_count` has no equivalent gate, even
+though its own doc comment says "Called by the subscription contract when a
+subscription is created against the plan" — implying it was intended to be
+restricted the same way. As written, **any address can call this directly
+and inflate any plan's `subscriber_count` arbitrarily**, with no funds at
+risk but with a real integrity impact on a value merchants and integrators
+read via `get_plan_subscriber_count` for real business decisions (capacity
+planning, display, etc.).
+
+This looks like a genuine gap rather than an intentional permissionless
+design (unlike `keep_alive` above, which is deliberately open because it
+only extends TTL and never changes data) — `increment_subscriber_count`
+does change real data. This was found while writing this table, not
+reported through the private channel below, since documenting the real
+current state of every entry point's authorization is exactly what this
+section is for; a maintainer with push access should judge whether this
+warrants the private disclosure process this document describes for
+security problems, or a normal public fix, given it costs no funds and only
+affects an informational counter.
 
 ## What is trusted
 
@@ -120,13 +196,19 @@ and changes nothing (tested).
   deployed on Testnet only.
 
 - **Registry history can archive if the registry goes quiet (#206).**
-  `AllSubscriptions` is a single persistent vec. It is bumped only by
-  `register_subscription`, so if no subscription is registered for 30 days and
-  nothing else touches it, the entry archives. `get_all_subscriptions` then
-  returns an empty vec, and the next registration starts a new vec, losing the
-  prior history from the registry's view. Mitigation: call the permissionless
-  `keep_alive` at least every 20 days (a monitor or cron job). The history
-  itself is not deleted and can be restored; see `docs/ttl-and-archival.md`.
+  The registry's id history lives in chunked persistent entries
+  (`AllChunk(u32)`, at most 128 ids each) plus keyed
+  `StatusMember(status, id)` entries. A chunk is bumped by the registration
+  that appends to it and by any page view that reads it, and a record is
+  bumped whenever it is read or written, so if nothing touches an entry for
+  30 days it archives and the affected pages return fewer ids until it is
+  restored; the next registration appends into a fresh chunk rather than
+  reviving the archived one. Mitigation: call the permissionless
+  `keep_alive` at least every 20 days (a monitor or cron job); it extends the
+  instance storage, the aggregate stats entry, and a 64-chunk window of the
+  registry-wide chunks per call, advancing a cursor until every chunk is
+  covered. The history itself is not deleted and can be restored; see
+  `docs/ttl-and-archival.md`.
 
 ## Experiment: cancel against a budget-exhausting token (result pending)
 

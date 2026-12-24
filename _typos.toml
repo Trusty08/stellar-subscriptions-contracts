@@ -1,0 +1,21 @@
+[default.extend-words]
+# Stellar/Soroban domain terms that typos would otherwise flag
+Soroban = "Soroban"
+soroban = "soroban"
+stroops = "stroops"
+stroop = "stroop"
+Testnet = "Testnet"
+testnet = "testnet"
+WASM = "WASM"
+wasm = "wasm"
+SAC = "SAC"
+CHANGELOG = "CHANGELOG"
+deployer = "deployer"
+quickstart = "quickstart"
+
+[files]
+extend-exclude = [
+  "Cargo.lock",
+  "fuzz/",
+  "target/",
+]

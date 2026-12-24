@@ -7,9 +7,12 @@ members = [
   "contracts/subscription",
   "examples/budget-exhausting-token",
 ]
+# Minimum Supported Rust Version: driven by soroban-sdk 27's own rust-version.
+# Update this whenever soroban-sdk raises its floor.
+rust-version = "1.91.0"
 
 [workspace.dependencies]
-soroban-sdk = "27.0.6"
+soroban-sdk = "30.1.0"
 
 [profile.release]
 opt-level = "z"

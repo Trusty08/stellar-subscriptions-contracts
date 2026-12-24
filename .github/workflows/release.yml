@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  STELLAR_CLI_VERSION: "22.8.1"
 
 jobs:
   release:
@@ -16,7 +17,7 @@ jobs:
       contents: write   # needed to create the GitHub release and upload assets
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Installs exactly the channel, targets and components pinned in
       # rust-toolchain.toml, so release builds use the same toolchain
@@ -32,6 +33,12 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-release-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       # Build optimised wasm artefacts the same way CI does (no Stellar CLI
       # required). The resulting files are identical to `stellar contract build`
@@ -59,6 +66,30 @@ jobs:
       # publishing the release.
       - name: Check wasm size budgets
         run: bash scripts/check-wasm-size.sh
+
+      - name: Install system dependencies (for Stellar CLI)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config libssl-dev
+
+      # Needed only to extract each contract's interface (spec) below —
+      # the wasm build itself above uses plain cargo, not this CLI.
+      - name: Install Stellar CLI
+        run: cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION"
+
+      # Export each contract's interface (its embedded ScSpec entries) as
+      # JSON, so web/SDK consumers can see a wasm's real callable surface
+      # without compiling or decoding the custom wasm sections themselves.
+      - name: Generate contract spec JSON
+        run: |
+          cd release-artifacts
+          for name in subscription plan registry; do
+            stellar contract info interface \
+              --wasm "$name.wasm" \
+              --output json \
+              > "$name.spec.json"
+          done
+          ls -lh ./*.spec.json
 
       # Create (or update if re-run) a GitHub release for the tag and attach
       # every file from release-artifacts/ as a release asset.
@@ -100,9 +131,20 @@ jobs:
               --network testnet \
               --source <identity>
             ```
+
+            ### Contract interfaces
+
+            Each contract's callable interface (function signatures, as
+            embedded in its wasm) is attached as `<name>.spec.json`, generated
+            with `stellar contract info interface --wasm <name>.wasm --output json`.
+            Web and SDK consumers can use this to know a given wasm hash's
+            real interface without compiling or decoding the wasm themselves.
           files: |
             release-artifacts/subscription.wasm
             release-artifacts/plan.wasm
             release-artifacts/registry.wasm
             release-artifacts/SHA256SUMS.txt
+            release-artifacts/subscription.spec.json
+            release-artifacts/plan.spec.json
+            release-artifacts/registry.spec.json
           fail_on_unmatched_files: true

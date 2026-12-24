@@ -43,6 +43,14 @@ use crate::{
 
 /// Cap still chargeable across `subscriber`'s non-final subscriptions in
 /// `token`.
+///
+/// Only final statuses (`Cancelled`, `Exhausted`, `MerchantEnded`) are skipped;
+/// expired non-final subscriptions remain included intentionally. Checking
+/// `env.ledger().sequence() > sub.expires_at` here would make the nested token
+/// `approve` amount change at the expiry boundary, risking
+/// simulation-vs-submission auth mismatches (see `docs/allowance-model.md`).
+/// Because `charge` always enforces `expires_at`, the extra allowance cannot
+/// be pulled, and subscribers can reclaim it explicitly by calling `cancel`.
 pub fn outstanding(env: &Env, subscriber: &Address, token: &Address) -> Result<i128, Error> {
     let ids = storage::read_index(env, &DataKey::BySubscriber(subscriber.clone()));
     let mut total: i128 = 0;

@@ -126,13 +126,14 @@ fn revocation_paused_then_cancelled_releases_allowance_and_reports_correct_unuse
     assert_eq!(s.allowance(), CAP - 2 * AMOUNT);
 
     // Cancel from paused state.
+    let now = s.ledger();
     s.client.cancel(&s.subscriber, &id);
     assert_eq!(s.sub(id).status, SubStatus::Cancelled);
 
     // The token allowance must be fully released.
     assert_eq!(s.allowance(), 0, "allowance should be zero after cancel");
 
-    // The `cancelled` event must carry the correct unused_cap.
+    // The `cancelled` event must carry the ledger and the correct unused_cap.
     let expected_unused = CAP - 2 * AMOUNT;
     let events = s
         .env
@@ -144,6 +145,9 @@ fn revocation_paused_then_cancelled_releases_allowance_and_reports_correct_unuse
         [Cancelled {
             subscription_id: id,
             subscriber: s.subscriber.clone(),
+            token: s.token.address.clone(),
+            amount_per_period: AMOUNT,
+            ledger: now,
             total_charged: 2 * AMOUNT,
             unused_cap: expected_unused,
             allowance_updated: true,

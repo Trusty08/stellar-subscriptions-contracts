@@ -16,10 +16,16 @@ mod types;
 pub use errors::Error;
 pub use types::{ChargeStatus, SubStatus, Subscription, SubscriptionSummary};
 
-use events::{Cancelled, CapLowered, Charged, MerchantEnded, Paused, PlanAssociated, Resumed, Subscribed};
+use events::{
+    Cancelled, CapLowered, Charged, MerchantEnded, Paused, PlanAssociated, PlanContractLinked,
+    RegistryLinked, Resumed, Subscribed,
+};
 use interfaces::{PlanClient, RegistryClient};
 use soroban_sdk::{contract, contractimpl, token::TokenClient, Address, Env, Vec};
 use storage::DataKey;
+
+/// Version of this contract's interface.
+pub const VERSION: u32 = 1;
 
 /// Most subscriptions one `batch_charge` call may charge, so a batch stays
 /// within the per-transaction write budget.
@@ -87,6 +93,11 @@ impl SubscriptionContract {
         }
         storage::write_plan_contract(&env, &plan_contract);
         storage::bump_instance(&env);
+        PlanContractLinked {
+            admin,
+            plan_contract,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -100,6 +111,7 @@ impl SubscriptionContract {
         }
         storage::write_registry(&env, &registry);
         storage::bump_instance(&env);
+        RegistryLinked { admin, registry }.publish(&env);
         Ok(())
     }
 
@@ -114,6 +126,11 @@ impl SubscriptionContract {
     /// Get the admin address.
     pub fn get_admin(env: Env) -> Result<Address, Error> {
         storage::read_admin(&env)
+    }
+
+    /// Version of this contract.
+    pub fn version() -> u32 {
+        VERSION
     }
 
     /// Backward-compatible entry point for callers that do not need trials.
@@ -548,6 +565,9 @@ impl SubscriptionContract {
         Cancelled {
             subscription_id,
             subscriber: sub.subscriber,
+            token: sub.token,
+            amount_per_period: sub.amount_per_period,
+            ledger: env.ledger().sequence(),
             total_charged: sub.total_charged,
             // Reporting only. total_charged <= total_cap always holds, and
             // saturating keeps this line from ever blocking a cancel.
@@ -763,14 +783,18 @@ impl SubscriptionContract {
         Self::remove_from_plan_index(&env, &sub);
 
         // Ending must succeed even if the registry refuses the follow-up
-        // update; that outcome is reporting-only and never blocks it.
-        let _ = Self::report(&env, &sub);
+        // update; that outcome is reported in the event rather than blocking it.
+        let registry_updated = Self::report(&env, &sub).is_ok();
 
         storage::bump_instance(&env);
         MerchantEnded {
             subscription_id,
             merchant: sub.merchant,
+            token: sub.token,
+            amount_per_period: sub.amount_per_period,
+            ledger: env.ledger().sequence(),
             total_charged: sub.total_charged,
+            registry_updated,
         }
         .publish(&env);
         Ok(())
@@ -1117,3 +1141,7 @@ impl SubscriptionContract {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod version_test;
+mod errors_json_test;
