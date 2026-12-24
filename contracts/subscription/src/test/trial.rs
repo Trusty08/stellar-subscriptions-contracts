@@ -1,8 +1,8 @@
 //! is_chargeable must be false for every ledger during the trial period and
 //! true exactly at trial end, across several trial lengths.
 
-use super::setup::{Setup, AMOUNT, CAP, INTERVAL};
-use soroban_sdk::Error;
+use super::setup::{expect_err, Setup, AMOUNT, CAP, INTERVAL};
+use crate::Error;
 
 fn assert_trial_is_respected(trial_ledgers: u32) {
     let s = Setup::new();
@@ -60,17 +60,19 @@ fn trial_overflow_returns_error_and_leaves_no_index_entry() {
     let now = s.ledger();
     let trial_ledgers = u32::MAX - now + 1;
 
-    let result = s.client.try_subscribe(
-        &s.subscriber,
-        &s.merchant,
-        &s.token.address,
-        &AMOUNT,
-        &INTERVAL,
-        &CAP,
-        &0,
-        &trial_ledgers,
+    expect_err(
+        s.client.try_subscribe(
+            &s.subscriber,
+            &s.merchant,
+            &s.token.address,
+            &AMOUNT,
+            &INTERVAL,
+            &CAP,
+            &0,
+            &trial_ledgers,
+        ),
+        crate::Error::Overflow,
     );
-    assert_eq!(result, Err(Ok(Error::Overflow)));
 
     let id = s.client.subscribe(
         &s.subscriber,

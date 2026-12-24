@@ -34,6 +34,32 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
+  # Verify that the workspace builds on the minimum supported Rust version
+  # recorded in Cargo.toml (rust-version = "1.91.0"). This version is set by
+  # soroban-sdk's own rust-version field. Update it here and in every crate's
+  # Cargo.toml whenever soroban-sdk raises its floor.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install MSRV toolchain (1.91.0)
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup override set 1.91.0
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}-msrv-1.91.0
+
+      - name: Check workspace on MSRV
+        run: cargo +1.91.0 check --workspace --all-targets
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -202,6 +228,40 @@ jobs:
           name: wasm-sizes
           path: wasm-sizes.json
 
+  # Compares each contract's compiled interface against the committed
+  # snapshot in spec-snapshots/, so an entry-point signature change (new
+  # function, changed argument type, removed function) is caught here
+  # instead of silently going unnoticed by the fuzz targets, examples/ or
+  # the web client. Until a human seeds the real baseline (see
+  # spec-snapshots/README.md), this reports a skip, not a failure.
+  contract-spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: rustup show
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ github.job }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Install Stellar CLI
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/raw/main/install.sh | bash -s -- --version 22.0.1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build contracts (wasm)
+        run: cargo build --workspace --release --target wasm32v1-none
+
+      - name: Check contract spec snapshots
+        run: bash scripts/check-contract-spec.sh
+
   # Runs every example script against a local Stellar network so they cannot
   # silently rot when the contract interface changes.
   examples:
@@ -271,6 +331,44 @@ jobs:
             echo "::endgroup::"
           done
 
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install shellcheck
+        run: sudo apt-get install -y shellcheck
+
+      - name: Run shellcheck on scripts
+        run: shellcheck scripts/*.sh
+
+  check-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check Markdown links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress
+            --timeout 30
+            --exclude "https://github.com/stellar-sub/stellar-subscriptions-web"
+            --exclude "https://github.com/stellar-sub/stellar-subscriptions-api-docs"
+            --exclude "https://github.com/orgs/"
+            **/*.md
+          fail: true
+
+  typos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check spelling with typos
+        uses: crate-ci/typos-action@v1
+        with:
+          config: _typos.toml
+
   # Rejects PRs that change the wasm size budget without a manual approval.
   # A maintainer approves by adding the `size-budget-approved` label; the
   # workflow re-runs on `labeled`/`unlabeled` events. See
@@ -307,3 +405,14 @@ jobs:
             echo "See docs/wasm-size-budget.md for the process."
             exit 1
           fi
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Shellcheck examples and scripts
+        run: |
+          set -euo pipefail
+          mapfile -t FILES < <(find examples scripts -name '*.sh')
+          shellcheck "${FILES[@]}"

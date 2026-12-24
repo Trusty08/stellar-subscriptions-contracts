@@ -8,7 +8,7 @@ use soroban_sdk::{
 };
 
 use crate::{
-    events::{SubscriptionRegistered, SubscriptionUpdated},
+    events::{SubscriptionRegistered, SubscriptionUpdated, WritersSet},
     Error, MerchantStats, RegistryContract, RegistryContractClient, RegistryStats,
     SubscriptionRecord, STATUS_ACTIVE, STATUS_CANCELLED, STATUS_EXHAUSTED, STATUS_MERCHANT_ENDED,
     STATUS_PAUSED,
@@ -84,6 +84,7 @@ fn initialize_twice_is_rejected() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn stats_start_at_zero() {
     let s = Setup::new();
     assert_eq!(s.stats(), RegistryStats::default());
@@ -385,31 +386,70 @@ fn merchant_ended_is_an_accepted_status() {
 }
 
 #[test]
-fn merchant_ended_subscriptions_never_change_again() {
+fn merchant_ended_subscriptions_change_only_to_cancelled() {
     let s = Setup::new();
     s.register(1);
     s.client
         .update_subscription(&1, &100, &STATUS_MERCHANT_ENDED);
+
+    // The subscription contract lets a merchant-ended subscription be
+    // cancelled later by its subscriber; the registry must accept that
+    // report instead of refusing it and drifting out of sync.
+    s.client
+        .update_subscription(&1, &100, &STATUS_CANCELLED);
+    let record = s.client.get_subscription_record(&1);
+    assert_eq!(record.status, STATUS_CANCELLED);
+    assert_eq!(record.total_charged, 100);
+
+    // The id moved from the status-4 index to the queryable status-2 one.
+    assert_eq!(
+        ids(s
+            .client
+            .get_sub_records_by_status(&STATUS_CANCELLED, &0, &10)),
+        std::vec![1]
+    );
+
+    // Active/Paused stays reachable from MerchantEnded, and everything but
+    // the 4 -> 2 transition out of status 4 stays refused.
     expect_err(
         s.client.try_update_subscription(&1, &500, &STATUS_ACTIVE),
         Error::AlreadyFinal,
     );
-    assert_eq!(s.client.get_subscription_record(&1).total_charged, 100);
-    assert_eq!(
-        s.client.get_subscription_record(&1).status,
-        STATUS_MERCHANT_ENDED
-    );
-
     expect_err(
-        s.client.try_update_subscription(&1, &100, &STATUS_ACTIVE),
+        s.client.try_update_subscription(&1, &100, &STATUS_MERCHANT_ENDED),
         Error::AlreadyFinal,
     );
+    // Cancelled is terminal too, so the id cannot go anywhere from here.
     expect_err(
-        s.client
-            .try_update_subscription(&1, &500, &STATUS_MERCHANT_ENDED),
+        s.client.try_update_subscription(&1, &500, &STATUS_CANCELLED),
         Error::AlreadyFinal,
     );
     assert_eq!(s.stats().total_charged_volume, 100);
+    assert_eq!(s.stats().active_subscriptions, 0);
+}
+
+#[test]
+fn merchant_ended_to_cancelled_never_reactivates_the_counts() {
+    let s = Setup::new();
+    s.register(1);
+    s.register(2);
+    s.client
+        .update_subscription(&1, &100, &STATUS_MERCHANT_ENDED);
+    s.client
+        .update_subscription(&1, &100, &STATUS_CANCELLED);
+
+    let stats = s.stats();
+    assert_eq!(stats.active_subscriptions, 1);
+    assert_eq!(stats.total_subscriptions, 2);
+    assert_eq!(stats.total_charged_volume, 100);
+    assert_eq!(
+        s.client.get_merchant_stats(&s.merchant),
+        MerchantStats {
+            subscriptions: 2,
+            active_subscriptions: 1,
+            total_charged_volume: 100,
+        }
+    );
 }
 
 #[test]
@@ -441,6 +481,7 @@ fn unknown_subscriptions_are_not_found() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn listings_separate_all_from_active() {
     let s = Setup::new();
     for id in 1..=4u64 {
@@ -527,6 +568,7 @@ fn merchant_stats_are_kept_per_merchant() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn active_pages_walk_the_whole_index() {
     let s = Setup::new();
     for id in 1..=7u64 {
@@ -551,11 +593,11 @@ fn active_page_limit_boundaries() {
     assert_eq!(ids(s.client.get_active_subscriptions_page(&0, &crate::MAX_PAGE_SIZE)), [1]);
     expect_err(
         s.client.try_get_active_subscriptions_page(&0, &0),
-        Error::PageSizeTooLarge,
+        Error::InvalidPageLimit,
     );
     expect_err(
         s.client.try_get_active_subscriptions_page(&0, &(crate::MAX_PAGE_SIZE + 1)),
-        Error::PageSizeTooLarge,
+        Error::InvalidPageLimit,
     );
 }
 
@@ -645,6 +687,32 @@ fn status_change_moves_the_id_between_indexes() {
 }
 
 #[test]
+#[allow(deprecated)]
+fn merchant_ended_records_are_listed_by_status() {
+    let s = Setup::new();
+    for id in 1..=3 {
+        s.register(id);
+    }
+    for id in [1, 3] {
+        s.client
+            .update_subscription(&id, &100, &STATUS_MERCHANT_ENDED);
+    }
+
+    let page = |start| {
+        ids(s
+            .client
+            .get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &start, &1))
+    };
+    assert_eq!(page(0), std::vec![1]);
+    assert_eq!(page(1), std::vec![3]);
+    assert!(page(2).is_empty());
+    assert_eq!(
+        ids(s.client.get_sub_records_by_status(&STATUS_ACTIVE, &0, &10)),
+        std::vec![2]
+    );
+}
+
+#[test]
 fn status_index_pages_by_start_and_limit() {
     let s = Setup::new();
     for id in 1..=5 {
@@ -663,7 +731,7 @@ fn status_index_pages_by_start_and_limit() {
     assert_eq!(collected, ids(s.client.get_all_subscriptions()));
 }
 
-// ── AllSubscriptions archival ────────────────────────────────────────────────
+// ── Chunked index archival ───────────────────────────────────────────────────
 
 /// Ledgers in one day, matching `storage.rs`.
 const DAY: u32 = 17_280;
@@ -673,29 +741,206 @@ fn advance_days(s: &Setup, days: u32) {
     s.env.ledger().set_sequence_number(now + days * DAY);
 }
 
-fn all_subscriptions_ttl(s: &Setup) -> u32 {
+fn all_chunk_ttl(s: &Setup) -> u32 {
     s.env.as_contract(&s.client.address, || {
         s.env
             .storage()
             .persistent()
-            .get_ttl(&crate::storage::DataKey::AllSubscriptions)
+            .get_ttl(&crate::storage::DataKey::AllChunk(0))
     })
 }
 
 #[test]
-fn keep_alive_extends_the_all_subscriptions_ttl() {
+fn keep_alive_extends_the_first_chunk_ttl() {
     let s = Setup::new();
     s.register(1);
 
     advance_days(&s, 2);
-    let before = all_subscriptions_ttl(&s);
+    let before = all_chunk_ttl(&s);
     s.client.keep_alive();
-    let after = all_subscriptions_ttl(&s);
+    let after = all_chunk_ttl(&s);
 
     assert!(
         after > before,
-        "keep_alive did not extend AllSubscriptions ({before} -> {after})"
+        "keep_alive did not extend AllChunk(0) ({before} -> {after})"
     );
+}
+
+#[test]
+fn chunked_indexes_page_across_chunk_boundaries() {
+    let s = Setup::new();
+    let other = Address::generate(&s.env);
+    let total = u64::from(crate::INDEX_CHUNK) * 2 + 1;
+    let mut expected_all = std::vec::Vec::new();
+    let mut expected_other = std::vec::Vec::new();
+    for id in 1..=total {
+        let belongs_to_other = id == 1 || id % 2 == 0;
+        let merchant = if belongs_to_other {
+            other.clone()
+        } else {
+            s.merchant.clone()
+        };
+        s.client
+            .register_subscription(&id, &s.subscriber, &merchant, &s.token);
+        expected_all.push(id);
+        if belongs_to_other {
+            expected_other.push(id);
+        }
+    }
+
+    assert_eq!(s.stats().total_subscriptions, total);
+    assert_eq!(ids(s.client.get_all_subscriptions()), expected_all);
+
+    // The registry-wide pages walk every chunk boundary in order.
+    let mut walked = std::vec::Vec::new();
+    let mut start = 0u32;
+    while u64::from(start) < total {
+        walked.extend(ids(
+            s.client.get_all_subscriptions_page(&start, &crate::MAX_PAGE_SIZE),
+        ));
+        start += crate::MAX_PAGE_SIZE;
+    }
+    assert_eq!(walked, expected_all);
+
+    // The second merchant crosses its own chunk boundary (129 ids, so its
+    // second chunk holds the last id).
+    let mut merchant_walked = std::vec::Vec::new();
+    let mut merchant_start = 0u32;
+    while merchant_start < expected_other.len() as u32 {
+        let page = s
+            .client
+            .get_sub_records_by_merchant(&other, &merchant_start, &crate::MAX_PAGE_SIZE);
+        merchant_walked.extend(page.iter().map(|record| record.id));
+        merchant_start += crate::MAX_PAGE_SIZE;
+    }
+    assert_eq!(merchant_walked, expected_other);
+
+    // No single storage entry ever holds more than INDEX_CHUNK ids.
+    s.env.as_contract(&s.client.address, || {
+        let mut lens = std::vec::Vec::new();
+        for chunk in 0..3u32 {
+            let entry: Option<soroban_sdk::Vec<u64>> = s
+                .env
+                .storage()
+                .persistent()
+                .get(&crate::storage::DataKey::AllChunk(chunk));
+            let len = match entry {
+                Some(ids) => ids.len(),
+                None => 0,
+            };
+            lens.push(len);
+        }
+        assert_eq!(lens, std::vec![crate::INDEX_CHUNK, crate::INDEX_CHUNK, 1]);
+        assert_eq!(
+            crate::storage::merchant_chunk_count(&s.env, &other),
+            Ok(2)
+        );
+    });
+}
+
+#[test]
+fn active_pages_skip_windows_with_no_active_ids() {
+    let s = Setup::new();
+    for id in 1..=7u64 {
+        s.register(id);
+    }
+    for id in 1..=3u64 {
+        s.client.update_subscription(&id, &0, &STATUS_CANCELLED);
+    }
+
+    // The first window holds only inactive ids, so it returns an empty page;
+    // the caller advances the cursor by the window size, not by the result.
+    assert!(ids(s.client.get_active_subscriptions_page(&0, &3)).is_empty());
+    assert_eq!(
+        ids(s.client.get_active_subscriptions_page(&3, &3)),
+        [4, 5, 6]
+    );
+    assert_eq!(ids(s.client.get_active_subscriptions_page(&6, &3)), [7]);
+
+    let mut walked = std::vec::Vec::new();
+    let mut start = 0u32;
+    while start < 7 {
+        walked.extend(ids(s.client.get_active_subscriptions_page(&start, &3)));
+        start += 3;
+    }
+    assert_eq!(walked, ids(s.client.get_active_subscriptions()));
+}
+
+fn ttl_of(s: &Setup, key: crate::storage::DataKey) -> u32 {
+    s.env.as_contract(&s.client.address, || {
+        s.env.storage().persistent().get_ttl(&key)
+    })
+}
+
+#[test]
+fn keep_alive_extends_the_stats_ttl() {
+    let s = Setup::new();
+    s.register(1);
+
+    advance_days(&s, 2);
+    let before = ttl_of(&s, crate::storage::DataKey::Stats);
+    s.client.keep_alive();
+    let after = ttl_of(&s, crate::storage::DataKey::Stats);
+
+    assert!(
+        after > before,
+        "keep_alive did not extend Stats ({before} -> {after})"
+    );
+}
+
+#[test]
+fn keep_alive_extends_each_status_index_ttl() {
+    let s = Setup::new();
+    for id in 1..=3u64 {
+        s.register(id);
+    }
+    s.client.update_subscription(&1, &0, &STATUS_PAUSED);
+    s.client.update_subscription(&2, &0, &STATUS_MERCHANT_ENDED);
+
+    advance_days(&s, 2);
+    let before = [
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_ACTIVE)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_PAUSED)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_MERCHANT_ENDED)),
+    ];
+    s.client.keep_alive();
+    let after = [
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_ACTIVE)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_PAUSED)),
+        ttl_of(&s, crate::storage::DataKey::ByStatus(STATUS_MERCHANT_ENDED)),
+    ];
+    for (before, after) in before.iter().zip(after.iter()) {
+        assert!(
+            after > before,
+            "keep_alive did not extend a ByStatus index ({before} -> {after})"
+        );
+    }
+}
+
+#[test]
+fn keep_alive_leaves_records_and_merchant_entries_alone() {
+    // Documented gap: per-record and per-merchant keys have one entry each,
+    // so keep_alive cannot enumerate them within a transaction budget and
+    // deliberately does not try. Their TTLs must be unchanged by the call.
+    let s = Setup::new();
+    s.register(1);
+    s.client.update_subscription(&1, &50, &STATUS_ACTIVE);
+
+    advance_days(&s, 2);
+    let keys = [
+        crate::storage::DataKey::Record(1),
+        crate::storage::DataKey::MerchantStats(s.merchant.clone()),
+        crate::storage::DataKey::ByMerchant(s.merchant.clone()),
+    ];
+    let before: std::vec::Vec<u32> = keys.iter().map(|k| ttl_of(&s, k.clone())).collect();
+    s.client.keep_alive();
+    for (index, before) in before.iter().enumerate() {
+        let after = ttl_of(&s, keys[index].clone());
+        assert_eq!(
+            after, *before,
+            "keep_alive unexpectedly extended key #{index} ({before} -> {after})"
+        );
+    }
 }
 
 #[test]
@@ -744,16 +989,100 @@ fn pages_cover_the_whole_index_in_order() {
 }
 
 #[test]
-fn status_index_rejects_unknown_status_and_oversized_pages() {
+fn status_listing_accepts_merchant_ended_and_rejects_unknown_status() {
     let s = Setup::new();
+    s.register(1);
+    s.client.update_subscription(&1, &0, &STATUS_MERCHANT_ENDED);
+    assert_eq!(
+        ids(s.client.get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &10)),
+        std::vec![1]
+    );
     expect_err(
-        s.client.try_get_sub_records_by_status(&4, &0, &10),
+        s.client
+            .try_get_sub_records_by_status(&(STATUS_MERCHANT_ENDED + 1), &0, &10),
+        Error::InvalidStatus,
+    );
+    expect_err(
+        s.client.try_get_sub_records_by_status(
+            &STATUS_MERCHANT_ENDED,
+            &0,
+            &(crate::MAX_PAGE_SIZE + 1),
+        ),
+        Error::PageSizeTooLarge,
+        s.client.try_get_sub_records_by_status(&5, &0, &10),
         Error::InvalidStatus,
     );
     expect_err(
         s.client
-            .try_get_sub_records_by_status(&STATUS_ACTIVE, &0, &101),
+            .try_get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &101),
         Error::PageSizeTooLarge,
+            .try_get_sub_records_by_status(&STATUS_ACTIVE, &0, &101),
+        Error::InvalidPageLimit,
+    );
+    expect_err(
+        s.client
+            .try_get_sub_records_by_status(&STATUS_ACTIVE, &0, &0),
+        Error::InvalidPageLimit,
+    );
+}
+
+#[test]
+fn every_page_view_rejects_zero_and_oversized_limits_the_same_way() {
+    let s = Setup::new();
+    s.register(1);
+    for limit in [0u32, crate::MAX_PAGE_SIZE + 1] {
+        expect_err(
+            s.client.try_get_all_subscriptions_page(&0, &limit),
+            Error::InvalidPageLimit,
+        );
+        expect_err(
+            s.client.try_get_active_subscriptions_page(&0, &limit),
+            Error::InvalidPageLimit,
+        );
+        expect_err(
+            s.client.try_get_sub_records_by_status(&STATUS_ACTIVE, &0, &limit),
+            Error::InvalidPageLimit,
+        );
+        expect_err(
+            s.client.try_get_sub_records_by_merchant(&s.merchant, &0, &limit),
+            Error::InvalidPageLimit,
+        );
+    }
+    // The maximum itself stays accepted by every view.
+    assert_eq!(
+        ids(s.client.get_all_subscriptions_page(&0, &crate::MAX_PAGE_SIZE)),
+        std::vec![1]
+    );
+    assert_eq!(
+        ids(s.client.get_active_subscriptions_page(&0, &crate::MAX_PAGE_SIZE)),
+        std::vec![1]
+    );
+    assert_eq!(
+        ids(s.client.get_sub_records_by_status(&STATUS_ACTIVE, &0, &crate::MAX_PAGE_SIZE)),
+        std::vec![1]
+    );
+    let merchant_page = s
+        .client
+        .get_sub_records_by_merchant(&s.merchant, &0, &crate::MAX_PAGE_SIZE);
+    assert_eq!(merchant_page.len(), 1);
+}
+
+#[test]
+fn merchant_ended_ids_are_listed_by_their_status_index() {
+    let s = Setup::new();
+    s.register(1);
+    s.register(2);
+    s.client.update_subscription(&1, &0, &STATUS_MERCHANT_ENDED);
+
+    assert_eq!(
+        ids(s
+            .client
+            .get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &10)),
+        std::vec![1]
+    );
+    assert_eq!(
+        ids(s.client.get_sub_records_by_status(&STATUS_ACTIVE, &0, &10)),
+        std::vec![2]
     );
 }
 
@@ -764,7 +1093,11 @@ fn page_size_above_the_maximum_is_rejected() {
     expect_err(
         s.client
             .try_get_all_subscriptions_page(&0, &(crate::MAX_PAGE_SIZE + 1)),
-        Error::PageSizeTooLarge,
+        Error::InvalidPageLimit,
+    );
+    expect_err(
+        s.client.try_get_all_subscriptions_page(&0, &0),
+        Error::InvalidPageLimit,
     );
     // The maximum itself is allowed.
     assert_eq!(
@@ -774,10 +1107,25 @@ fn page_size_above_the_maximum_is_rejected() {
 }
 
 /// The last invocation emitted exactly `expected` from the registry.
+///
+/// The test Env accumulates every event published so far, so the assertion
+/// targets the newest event for this contract: each registry entry point
+/// publishes exactly one event per successful call.
 fn assert_only_event<E: Event>(s: &Setup, expected: E) {
+    let emitted = s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .to_vec();
+    let latest = emitted.last();
     assert_eq!(
-        s.env.events().all().filter_by_contract(&s.client.address),
-        [expected.to_xdr(&s.env, &s.client.address)]
+        latest,
+        Some(&expected.to_xdr(&s.env, &s.client.address)),
+        "expected the last registry event to be {:?}, got {:?}",
+        expected.to_xdr(&s.env, &s.client.address),
+        latest
     );
 }
 
@@ -791,8 +1139,50 @@ fn register_emits_subscription_registered() {
             subscription_id: 7,
             subscriber: s.subscriber.clone(),
             merchant: s.merchant.clone(),
+            token: s.token.clone(),
         },
     );
+}
+
+#[test]
+fn registered_event_carries_the_payment_token() {
+    let s = Setup::new();
+    let other_token = Address::generate(&s.env);
+    s.client
+        .register_subscription(&1, &s.subscriber, &s.merchant, &other_token);
+    assert_only_event(
+        &s,
+        SubscriptionRegistered {
+            subscription_id: 1,
+            subscriber: s.subscriber.clone(),
+            merchant: s.merchant.clone(),
+            token: other_token,
+        },
+    );
+}
+
+#[test]
+fn set_writers_emits_writers_set_with_both_addresses() {
+    let s = Setup::unconfigured();
+    s.client.set_writers(&s.admin, &s.subs, &s.plans);
+    assert_only_event(
+        &s,
+        WritersSet {
+            subscription_contract: s.subs.clone(),
+            plan_contract: s.plans.clone(),
+        },
+    );
+}
+
+#[test]
+fn a_rejected_set_writers_emits_no_event() {
+    let s = Setup::unconfigured();
+    let stranger = Address::generate(&s.env);
+    expect_err(
+        s.client.try_set_writers(&stranger, &s.subs, &s.plans),
+        Error::Unauthorized,
+    );
+    assert!(s.env.events().all().filter_by_contract(&s.client.address) == std::vec::Vec::new());
 }
 
 #[test]
@@ -811,6 +1201,66 @@ fn update_emits_subscription_updated_with_new_values() {
 }
 
 #[test]
+fn an_update_that_changes_neither_total_nor_status_is_rejected() {
+    let s = Setup::new();
+    s.register(1);
+    s.client.update_subscription(&1, &100, &STATUS_ACTIVE);
+    let stats_before = s.stats();
+    let merchant_before = s.client.get_merchant_stats(&s.merchant);
+
+    expect_err(
+        s.client.try_update_subscription(&1, &100, &STATUS_ACTIVE),
+        Error::NoOpUpdate,
+    );
+
+    // Nothing was recounted or republished.
+    assert_eq!(s.stats(), stats_before);
+    assert_eq!(s.client.get_merchant_stats(&s.merchant), merchant_before);
+    assert_eq!(s.client.get_subscription_record(&1).total_charged, 100);
+    assert_eq!(
+        s.client.get_subscription_record(&1).status,
+        STATUS_ACTIVE
+    );
+}
+
+#[test]
+fn a_no_op_update_emits_no_events() {
+    let s = Setup::new();
+    s.register(7);
+    s.client.update_subscription(&7, &100, &STATUS_PAUSED);
+    let before = event_count(&s);
+    assert!(s
+        .client
+        .try_update_subscription(&7, &100, &STATUS_PAUSED)
+        .is_err());
+    assert_eq!(event_count(&s), before);
+}
+
+#[test]
+fn updates_that_change_only_the_total_or_only_the_status_are_accepted() {
+    let s = Setup::new();
+    s.register(1);
+    s.register(2);
+    // Same status, larger total: a real charge report.
+    s.client.update_subscription(&1, &100, &STATUS_ACTIVE);
+    // Same total, different status: a real lifecycle report.
+    s.client.update_subscription(&2, &0, &STATUS_MERCHANT_ENDED);
+
+    let stats = s.stats();
+    assert_eq!(stats.total_charged_volume, 100);
+    assert_eq!(stats.active_subscriptions, 1);
+    assert_eq!(
+        s.client.get_merchant_stats(&s.merchant),
+        MerchantStats {
+            subscriptions: 2,
+            active_subscriptions: 1,
+            total_charged_volume: 100,
+        }
+    );
+}
+
+#[test]
+#[allow(deprecated)]
 fn history_survives_a_quiet_period_when_kept_alive() {
     let s = Setup::new();
     s.register(1);
@@ -825,6 +1275,7 @@ fn history_survives_a_quiet_period_when_kept_alive() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn keep_alive_on_an_empty_registry_is_a_no_op() {
     let s = Setup::new();
     s.client.keep_alive();
@@ -835,10 +1286,31 @@ fn keep_alive_on_an_empty_registry_is_a_no_op() {
 fn rejected_writes_emit_no_events() {
     let s = Setup::new();
     s.register(7);
-    // A decreasing total is refused, so nothing is published.
+    // A decreasing total is refused, so nothing is published: the event count
+    // for this contract is unchanged by the rejected call.
     s.client.update_subscription(&7, &100, &STATUS_ACTIVE);
-    assert!(s.client.try_update_subscription(&7, &50, &STATUS_ACTIVE).is_err());
-    assert!(s.env.events().all().filter_by_contract(&s.client.address) == std::vec::Vec::new());
+    let before = event_count(&s);
+    assert!(s
+        .client
+        .try_update_subscription(&7, &50, &STATUS_ACTIVE)
+        .is_err());
+    assert_eq!(event_count(&s), before);
+    // A no-op report is refused the same way (issue #400).
+    assert!(s
+        .client
+        .try_update_subscription(&7, &100, &STATUS_ACTIVE)
+        .is_err());
+    assert_eq!(event_count(&s), before);
+}
+
+/// Number of events published by the registry contract so far.
+fn event_count(s: &Setup) -> usize {
+    s.env
+        .events()
+        .all()
+        .filter_by_contract(&s.client.address)
+        .events()
+        .len()
 }
 
 #[test]
@@ -900,4 +1372,52 @@ fn set_writers_accepts_arbitrary_non_contract_addresses() {
     let writers = s.client.get_writers();
     assert_eq!(writers.subscription_contract, wallet_a);
     assert_eq!(writers.plan_contract, wallet_b);
+}
+
+// ── Issue #392: get_sub_records_by_status must accept STATUS_MERCHANT_ENDED ─
+
+#[test]
+fn merchant_ended_records_are_listed_by_status() {
+    let s = Setup::new();
+    s.register(1);
+    s.register(2);
+    s.register(3);
+    s.client
+        .update_subscription(&1, &0, &STATUS_MERCHANT_ENDED);
+    s.client
+        .update_subscription(&3, &0, &STATUS_MERCHANT_ENDED);
+
+    let page = ids(
+        s.client
+            .get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &10),
+    );
+    assert_eq!(page, std::vec![1, 3]);
+    // The remaining subscription is still active.
+    assert_eq!(
+        ids(s.client.get_sub_records_by_status(&STATUS_ACTIVE, &0, &10)),
+        std::vec![2]
+    );
+}
+
+#[test]
+fn status_4_is_no_longer_rejected_as_invalid() {
+    let s = Setup::new();
+    s.register(1);
+    s.client
+        .update_subscription(&1, &0, &STATUS_MERCHANT_ENDED);
+    // STATUS_MERCHANT_ENDED == 4; must not return InvalidStatus.
+    let page = ids(
+        s.client
+            .get_sub_records_by_status(&STATUS_MERCHANT_ENDED, &0, &10),
+    );
+    assert_eq!(page, std::vec![1]);
+}
+
+#[test]
+fn status_5_is_still_rejected_as_invalid() {
+    let s = Setup::new();
+    expect_err(
+        s.client.try_get_sub_records_by_status(&5, &0, &10),
+        Error::InvalidStatus,
+    );
 }

@@ -2,6 +2,7 @@
 name = "budget-exhausting-token"
 version = "0.0.0"
 edition = "2021"
+rust-version = "1.91.0"
 publish = false
 description = "HOSTILE test token for the Testnet experiment in SECURITY.md. Never deploy to Mainnet."
 

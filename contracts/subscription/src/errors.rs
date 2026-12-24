@@ -73,9 +73,9 @@ pub enum Error {
     CapNotLowered = 32,
     /// The subscriber already has the maximum number of open subscriptions
     /// for this token.
-    TooManySubscriptions = 32,
+    TooManySubscriptions = 33,
     /// A page `limit` exceeded `MAX_PAGE_SIZE`.
-    PageTooLarge = 32,
+    PageTooLarge = 34,
     /// A batch contained the same subscription id more than once.
-    DuplicateSubscriptionId = 32,
+    DuplicateSubscriptionId = 35,
 }

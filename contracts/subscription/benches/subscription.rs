@@ -1,3 +1,7 @@
+// Test-only helpers may unwrap: the panic is the failure signal, and the
+// workspace's unwrap/expect/panic denial is relaxed for tests via
+// clippy.toml.
+#![allow(clippy::unwrap_used)]
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};

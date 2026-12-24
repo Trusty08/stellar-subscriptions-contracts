@@ -72,8 +72,12 @@ if [[ -z "${EXPIRES_AT_LEDGER:-}" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# What we expect to happen
+# Invoke the contract
 # ---------------------------------------------------------------------------
+
+SUBSCRIBER_ADDRESS="$(
+  stellar keys address "${SUBSCRIBER_IDENTITY}" 2>/dev/null || echo "${SUBSCRIBER_IDENTITY}"
+)"
 
 cat <<EOF
 ==> subscribe-until example
@@ -82,7 +86,7 @@ cat <<EOF
     subscription:       ${SUBSCRIPTION_CONTRACT_ID}
     plan id:            ${PLAN_ID}
     subscriber identity:${SUBSCRIBER_IDENTITY}
-    subscriber address: ${SUBSCRIBER_ADDRESS:-${SUBSCRIBER_IDENTITY}}
+    subscriber address: ${SUBSCRIBER_ADDRESS}
     expires_at_ledger:  ${EXPIRES_AT_LEDGER} (~30 days out)
 
     Expected outcome:
@@ -94,15 +98,7 @@ cat <<EOF
 
 EOF
 
-# ---------------------------------------------------------------------------
-# Invoke the contract
-# ---------------------------------------------------------------------------
-
 echo "==> calling subscribe_until..."
-
-SUBSCRIBER_ADDRESS="$(
-  stellar keys address "${SUBSCRIBER_IDENTITY}" 2>/dev/null || echo "${SUBSCRIBER_IDENTITY}"
-)"
 
 SUBSCRIBE_OUTPUT="$(
   stellar contract invoke \

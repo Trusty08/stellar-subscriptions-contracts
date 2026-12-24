@@ -3,6 +3,10 @@ name: Testnet keepalive
 # Persistent entries on testnet archive after ~30 days without interaction.
 # Run the live verification weekly (it exercises and bumps the contracts) and
 # report failures on a single tracked issue (auto-closed when a run passes).
+#
+# The script runs with --json so the structured output is captured as a step
+# summary and artifact, and with --cleanup so test subscriptions opened each
+# run are cancelled before the job ends.
 
 on:
   schedule:
@@ -14,7 +18,7 @@ permissions:
   issues: write
 
 env:
-  STELLAR_CLI_VERSION: "22.8.1"
+  STELLAR_CLI_VERSION: "30.1.0"
   KEEPALIVE_LABEL: "keepalive-failure"
   KEEPALIVE_TITLE: "Testnet keepalive failed"
 
@@ -22,7 +26,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
       - name: Install system dependencies
         run: |
@@ -34,9 +38,32 @@ jobs:
 
       - name: Verify testnet deployment
         id: verify
-        run: ./scripts/verify-testnet.sh
+        run: ./scripts/verify-testnet.sh --json --cleanup > verify-output.json
         env:
           NETWORK: testnet
+
+      - name: Write JSON summary
+        if: always()
+        run: |
+          if [[ -f verify-output.json ]]; then
+            {
+              echo "### Testnet keepalive result"
+              echo '```json'
+              cat verify-output.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Testnet keepalive result" >> "$GITHUB_STEP_SUMMARY"
+            echo "No JSON output produced (script may have failed before writing output)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload verification output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keepalive-verify-output
+          path: verify-output.json
+          if-no-files-found: ignore
 
       - name: Report failure on tracked issue
         if: failure()

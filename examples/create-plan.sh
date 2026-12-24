@@ -39,10 +39,6 @@ if [[ -z "${MERCHANT_IDENTITY}" ]]; then
 fi
 
 echo "Creating plan with the demo merchant identity '${MERCHANT_IDENTITY}'..."
-echo "  amount:   ${AMOUNT} stroops (1 XLM)"
-echo "  interval: ${INTERVAL} ledgers"
-echo "  cap:      ${CAP} stroops (12 XLM)"
-echo "Creating plan with the demo merchant identity '${DEMO_MERCHANT}'..."
 echo "  name:        ${PLAN_NAME}"
 echo "  description: ${PLAN_DESCRIPTION}"
 echo "  token:       ${DEMO_TOKEN}"

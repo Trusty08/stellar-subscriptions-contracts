@@ -96,6 +96,9 @@ impl SubscriptionContract {
         start: u32,
         limit: u32,
     ) -> Result<Vec<Subscription>, Error> {
+        if limit > MAX_PAGE_SIZE {
+            return Err(Error::PageTooLarge);
+        }
         let mut out = Vec::new(env);
         let ids = storage::read_index(env, key);
         let len = ids.len();
@@ -109,3 +112,9 @@ impl SubscriptionContract {
         Ok(out)
     }
 }
+//! Internal helpers of `SubscriptionContract`.
+//!
+//! The helpers themselves live in the private `impl SubscriptionContract`
+//! block at the bottom of `lib.rs`, next to the entry points that call
+//! them, so the contract's status-reporting logic (`report`, which mirrors
+//! totals and status into the linked registry) stays in one place.

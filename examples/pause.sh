@@ -62,7 +62,6 @@ stellar contract invoke \
   pause \
   --subscription_id "${SUBSCRIPTION_ID}" \
   --subscriber "${DEMO_SUBSCRIBER}"
-  --subscription_id "${SUBSCRIPTION_ID}"
 
 echo
 echo "==> Subscription paused."
@@ -84,8 +83,6 @@ CHARGE_OUTPUT="$(
     charge \
     --subscription_id "${SUBSCRIPTION_ID}" \
     --merchant "${DEMO_MERCHANT}" 2>&1
-    --merchant "${DEMO_MERCHANT}" \
-    --subscription_id "${SUBSCRIPTION_ID}" 2>&1
 )"
 CHARGE_STATUS=$?
 set -e

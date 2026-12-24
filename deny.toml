@@ -1,3 +1,4 @@
+
 # cargo-deny configuration. CI runs `cargo deny check` (see
 # .github/workflows/deny.yml). How to handle a failure is in
 # docs/advisories.md.

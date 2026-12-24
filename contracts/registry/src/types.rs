@@ -12,7 +12,11 @@ pub const STATUS_EXHAUSTED: u32 = 3;
 pub const STATUS_MERCHANT_ENDED: u32 = 4;
 
 /// Whether a status code is final (`Cancelled`, `Exhausted` or
-/// `MerchantEnded`), meaning the record it belongs to can never change again.
+/// `MerchantEnded`). A record in one of these statuses is never Active again;
+/// the one permitted further change is a `MerchantEnded` record moving to
+/// `Cancelled`, mirroring the subscription contract's `cancel`, which a
+/// subscriber may call on a merchant-ended subscription to clean up their
+/// token allowance.
 pub fn is_final(status: u32) -> bool {
     status == STATUS_CANCELLED || status == STATUS_EXHAUSTED || status == STATUS_MERCHANT_ENDED
 }
